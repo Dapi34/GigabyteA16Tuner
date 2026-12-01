@@ -10,7 +10,7 @@ A tiny, dependency-free Windows utility for **Gigabyte Gaming A16** laptops. It 
 
 | Cooling | Power & CPU | System |
 |---|---|---|
-| ![Cooling](docs/screenshots/cooling.png) | ![Power & CPU](docs/screenshots/power-cpu.png) | ![System](docs/screenshots/system.png) |
+| ![Cooling](docs/screenshots/new_cooling.png) | ![Power & CPU](docs/screenshots/power-cpu.png) | ![System](docs/screenshots/system.png) |
 
 ## Features
 
