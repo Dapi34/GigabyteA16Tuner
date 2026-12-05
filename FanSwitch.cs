@@ -5,10 +5,12 @@ using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Text;
 using System.IO;
+using System.Linq;
 using System.Management;
 using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
+using System.Threading;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -29,6 +31,9 @@ class FanSwitch : Form
     struct MARGINS { public int cxLeftWidth, cxRightWidth, cyTopHeight, cyBottomHeight; }
     [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int sz);
     [DllImport("dwmapi.dll")] static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd, ref MARGINS m);
+    [DllImport("user32.dll")] static extern int GetWindowLong(IntPtr hwnd, int index);
+    [DllImport("user32.dll")] static extern int SetWindowLong(IntPtr hwnd, int index, int value);
+    [DllImport("user32.dll", SetLastError = true)] static extern bool SetWindowPos(IntPtr hwnd, IntPtr insertAfter, int x, int y, int cx, int cy, uint flags);
 
     [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
     struct DEVMODE
@@ -49,41 +54,66 @@ class FanSwitch : Form
     static FanSwitch instance;
     ManagementObject getObj, setObj;
     ToolTip toolTip;
+    NotifyIcon trayIcon;
+    ContextMenuStrip trayMenu;
+    ToolStripMenuItem trayOpenItem, trayExitItem;
     System.Windows.Forms.Timer timer;
 
     Label titleLabel, cpuLabel, gpuLabel, warnLabel;
     Label planLabel, acFreqTitle, acFreqDesc, dcFreqTitle, dcFreqDesc, powerStatusLabel;
     Label dispResTitle, dispResValue, dispHzTitle, sysStatusLabel;
-    RoundedButton infoBtn, langBtn, ghBtn, tabFansBtn, tabPowerBtn, tabSysBtn;
-    RoundedButton quietBtn, balanceBtn, turboBtn, autoBtn, createPlanBtn, applyPowerBtn, startupBtn, lightBtn;
+    Label batteryInfoLabel;
+    RoundedButton infoBtn, langBtn, ghBtn, tabFansBtn, tabPowerBtn, tabSysBtn, tabHwBtn, tabKeyboardBtn;
+    RoundedButton quietBtn, balanceBtn, turboBtn, autoBtn, createPlanBtn, applyPowerBtn, startupBtn, themeBtn;
+    PictureBox cpuIconBox, gpuIconBox;
     GlassBar cpuDutyBar, gpuDutyBar;
     InlineNumericBadge acFreqBadge, dcFreqBadge;
     ModernSlider acFreqSlider, dcFreqSlider;
     GlassComboBox planCombo, hzCombo;
     CheckBox boostCheck;
-    Panel fansPanel, powerPanel, sysPanel;
+    Panel fansPanel, powerPanel, sysPanel, hwPanel, keyboardPanel;
+    Label hwChargeStatus;
+    RoundedPanel gpuDeviceCard, chargeDeviceCard, afterburnerCard;
+    bool gpuControlHidden, chargeControlHidden;
+    RoundedButton gpuHybridBtn, gpuDiscreteBtn, charge60Btn, charge80Btn, charge100Btn;
+    CheckBox afterburnerCheck;
+    InlineNumericBadge afterburnerQuietProfile, afterburnerBalanceProfile, afterburnerAutoProfile, afterburnerTurboProfile;
+    Label afterburnerStatus;
+    ModernSlider keyboardBrightness;
+    CheckBox keyboardRainbow;
+    Label keyboardStatus, keyboardPercent;
+    RoundedButton keyboardCustomBtn, keyboardOffBtn, keyboardFirmwareBtn;
+    Color keyboardColor = Color.White;
+    bool keyboardAvailable;
+    string afterburnerExe = "";
+    bool afterburnerEnabled; int afterburnerQuiet = 1, afterburnerBalance = 2, afterburnerAuto = 3, afterburnerTurbo = 4;
 
     string lang = "ru", mode = "none", note = "", startMode = "balance";
     string lastPowerStatusKey = "", lastSysStatusKey = "";
     int lastPowerVal1, lastPowerVal2, lastSysVal;
     DateTime reapplyAt = DateTime.MinValue;
     int detectedMaxCpuMhz = 5400;
-    int fansHeight, powerHeight, sysHeight;
-    bool startupEnabled, applyingPower;
+    int fansHeight, powerHeight, sysHeight, hwHeight, keyboardHeight;
+    bool startupEnabled, applyingPower, hiddenToTray;
+    int themeIndex;
+    Color customAccent = Color.FromArgb(128, 209, 242);
+    string currentTab = "fans";
 
-    string cpuNameInfo = "Unknown CPU", ramInfo = "Unknown RAM", osInfo = "Windows", biosInfo = "Unknown BIOS";
+    string laptopModelInfo = "Unknown model", cpuNameInfo = "Unknown CPU", ramInfo = "Unknown RAM", osInfo = "Windows", biosInfo = "Unknown BIOS";
+    string diskInfo = "", thermalInfo = "", batteryInfo = "";
+    int batteryCharge = -1, batteryCycles = -1, batteryWear = -1;
     List<string> gpuListInfo = new List<string>();
     List<int> availableHzList = new List<int>();
 
-    static readonly Color BgBase = Color.FromArgb(10, 13, 21);
-    static readonly Color BgCard = Color.FromArgb(235, 16, 21, 34);
-    static readonly Color BgPill = Color.FromArgb(14, 19, 31);
-    static readonly Color BgCtrl = Color.FromArgb(22, 29, 46);
-    static readonly Color BorderSoft = Color.FromArgb(34, 45, 68);
-    static readonly Color DeepNavy = Color.FromArgb(15, 31, 98);
-    static readonly Color SoftSky = Color.FromArgb(128, 209, 242);
-    static readonly Color SoftMint = Color.FromArgb(94, 204, 172);
-    static readonly Color SoftCoral = Color.FromArgb(214, 86, 94);
+    static Color BgBase = Color.FromArgb(19, 23, 34);
+    static Color BgCard = Color.FromArgb(218, 27, 35, 51);
+    static Color BgPill = Color.FromArgb(190, 22, 29, 43);
+    static Color BgCtrl = Color.FromArgb(185, 34, 44, 63);
+    static Color BorderSoft = Color.FromArgb(58, 91, 112, 142);
+    static Color DeepNavy = Color.FromArgb(230, 25, 55, 132);
+    static Color SoftSky = Color.FromArgb(128, 209, 242);
+    static Color SoftMint = Color.FromArgb(94, 204, 172);
+    static Color SoftCoral = Color.FromArgb(214, 86, 94);
 
     static readonly Dictionary<string, Dictionary<string, string>> I18n = new Dictionary<string, Dictionary<string, string>>
     {
@@ -91,12 +121,12 @@ class FanSwitch : Form
         {
             ["title"] = "Gigabyte a16 Tuner",
             ["tab_fans"] = "Охлаждение", ["tab_power"] = "Питание и ЦП", ["tab_sys"] = "Система",
-            ["quiet"] = "Eco", ["balance"] = "Normal", ["turbo"] = "Turbo", ["auto"] = "Power / Auto",
+            ["quiet"] = "\u0422\u0438\u0445\u0438\u0439", ["balance"] = "\u0411\u0430\u043B\u0430\u043D\u0441", ["turbo"] = "\u0422\u0443\u0440\u0431\u043E", ["auto"] = "\u0410\u0432\u0442\u043E",
             ["tip_info"] = "О программе", ["tip_gh"] = "GitHub автора",
-            ["tip_quiet"] = "Eco — тихий режим, до ~3500 RPM.",
-            ["tip_balance"] = "Normal — сбалансированный режим, до ~4900 RPM.",
-            ["tip_turbo"] = "Turbo — максимальное охлаждение, до ~6300 RPM.",
-            ["tip_auto"] = "Power / Auto — автоматическое управление BIOS/EC; при ~80 °C обороты до ~5800 RPM.",
+            ["tip_quiet"] = "\u0422\u0438\u0445\u0438\u0439 \u0440\u0435\u0436\u0438\u043C, \u0434\u043E ~3500 RPM.",
+            ["tip_balance"] = "\u0421\u0431\u0430\u043B\u0430\u043D\u0441\u0438\u0440\u043E\u0432\u0430\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C, \u0434\u043E ~4900 RPM.",
+            ["tip_turbo"] = "\u041C\u0430\u043A\u0441\u0438\u043C\u0430\u043B\u044C\u043D\u043E\u0435 \u043E\u0445\u043B\u0430\u0436\u0434\u0435\u043D\u0438\u0435, \u0434\u043E ~6300 RPM.",
+            ["tip_auto"] = "\u0410\u0432\u0442\u043E\u0443\u043F\u0440\u0430\u0432\u043B\u0435\u043D\u0438\u0435 BIOS/EC.",
             ["tip_boost"] = "Динамический авторазгон процессора.",
             ["tip_freq"] = "Кликните по значению для прямого ввода и нажмите Enter.",
             ["wmi_missing"] = "GB_WMIACPI не найден", ["gigabyte_only"] = "(только ноутбуки Gigabyte)",
@@ -114,24 +144,32 @@ class FanSwitch : Form
             ["plan_created"] = "Свой профиль создан и активирован.",
             ["power_applied"] = "Применено и сохранено: {0} МГц (AC) / {1} МГц (DC).",
             ["power_err"] = "Ошибка powercfg (нужны права админа).",
-            ["hw_cpu"] = "Процессор (CPU)", ["hw_ram"] = "Память (RAM)", ["hw_gpu"] = "Видеокарты (GPU)",
+            ["theme_btn"] = "\u0426\u0432\u0435\u0442\u043E\u0432\u0430\u044F \u0442\u0435\u043C\u0430",
+            ["sys_temp"] = "\u0422\u0435\u043C\u043F\u0435\u0440\u0430\u0442\u0443\u0440\u044B Windows (ACPI)", ["sys_disks"] = "\u0424\u0438\u0437\u0438\u0447\u0435\u0441\u043A\u0438\u0435 \u0434\u0438\u0441\u043A\u0438", ["sys_battery"] = "\u0410\u043A\u043A\u0443\u043C\u0443\u043B\u044F\u0442\u043E\u0440",
+            ["hw_model"] = "\u041C\u043E\u0434\u0435\u043B\u044C \u043D\u043E\u0443\u0442\u0431\u0443\u043A\u0430", ["hw_cpu"] = "Процессор (CPU)", ["hw_ram"] = "Память (RAM)", ["hw_gpu"] = "Видеокарты (GPU)",
             ["hw_os"] = "Операционная система", ["hw_bios"] = "BIOS / Прошивка",
             ["disp_res"] = "Разрешение экрана", ["disp_hz"] = "Частота обновления:",
             ["hz_applied"] = "Частота обновления: {0} Гц", ["hz_err"] = "Не удалось сменить частоту.",
             ["startup_off"] = "Автозапуск: выкл", ["startup_on"] = "Автозапуск: вкл",
-            ["light_btn"] = "Динамическое освещение Windows",
-            ["tip_light"] = "Открыть «Динамическое освещение» Windows 11 (подсветка клавиатуры)."
+            ["light_btn"] = "Подсветка клавиатуры",
+            ["tip_light"] = "Цвет и яркость подсветки; поддерживается HID LampArray.",
+            ["tab_hw"] = "\u0423\u0441\u0442\u0440\u043E\u0439\u0441\u0442\u0432\u043E", ["tab_keyboard"] = "\u041A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430", ["gpu_mode_title"] = "\u0420\u0435\u0436\u0438\u043C \u0432\u0438\u0434\u0435\u043E\u043A\u0430\u0440\u0442\u044B", ["gpu_hybrid"] = "\u0413\u0438\u0431\u0440\u0438\u0434\u043D\u044B\u0439", ["gpu_discrete"] = "\u0422\u043E\u043B\u044C\u043A\u043E NVIDIA",
+            ["keyboard_title"] = "\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u044B", ["keyboard_colors"] = "\u0426\u0432\u0435\u0442\u0430", ["keyboard_custom"] = "\u0414\u0440\u0443\u0433\u043E\u0439 \u0446\u0432\u0435\u0442...", ["keyboard_off"] = "\u0412\u044B\u043A\u043B\u044E\u0447\u0438\u0442\u044C", ["keyboard_brightness"] = "\u042F\u0440\u043A\u043E\u0441\u0442\u044C", ["keyboard_rainbow"] = "\u0420\u0430\u0434\u0443\u0436\u043D\u044B\u0439 \u044D\u0444\u0444\u0435\u043A\u0442", ["keyboard_firmware"] = "\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C (Fn+Space)", ["keyboard_found"] = "\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u0434\u043E\u0441\u0442\u0443\u043F\u043D\u0430", ["keyboard_missing"] = "\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u043F\u043E\u043A\u0430 \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D\u0430", ["keyboard_saved"] = "\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E \u0432 \u0440\u0435\u0435\u0441\u0442\u0440\u0435, \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F",
+            ["ab_title"] = "\u041F\u0440\u043E\u0444\u0438\u043B\u0438 GPU / MSI Afterburner", ["ab_enabled"] = "\u0410\u0432\u0442\u043E\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 \u043F\u0440\u043E\u0444\u0438\u043B\u044F Afterburner \u0434\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u043F\u0440\u0435\u0441\u0435\u0442\u0430", ["ab_not_found"] = "MSI Afterburner \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D", ["ab_found"] = "\u0414\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0440\u0435\u0436\u0438\u043C\u0430 \u0432\u044B\u0431\u0440\u0430\u043D \u0441\u0432\u043E\u0439 \u043F\u0440\u043E\u0444\u0438\u043B\u044C", ["ab_quiet"] = "\u0422\u0438\u0445\u0438\u0439", ["ab_balance"] = "\u0411\u0430\u043B\u0430\u043D\u0441", ["ab_auto"] = "\u0410\u0432\u0442\u043E", ["ab_turbo"] = "\u0422\u0443\u0440\u0431\u043E",
+            ["gpu_reboot"] = "\u0421\u043C\u0435\u043D\u0430 \u0432\u0441\u0442\u0443\u043F\u0438\u0442 \u0432 \u0441\u0438\u043B\u0443 \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438.", ["gpu_hybrid_desc"] = "\u0413\u0438\u0431\u0440\u0438\u0434\u043D\u044B\u0439: \u0432\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u0430\u044F + NVIDIA, \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u044F \u0437\u0430\u0440\u044F\u0434\u0430.", ["gpu_discrete_desc"] = "\u0422\u043E\u043B\u044C\u043A\u043E NVIDIA: \u0434\u0438\u0441\u043A\u0440\u0435\u0442\u043D\u0430\u044F \u043A\u0430\u0440\u0442\u0430 \u0447\u0435\u0440\u0435\u0437 MUX.", ["charge_title"] = "\u041E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u0438\u0435 \u0437\u0430\u0440\u044F\u0434\u0430", ["charge_60"] = "60%", ["charge_80"] = "80%", ["charge_100"] = "100%",
+            ["keys_title"] = "\u041A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0438 \u0442\u0430\u0447\u043F\u0430\u0434", ["fn_lock"] = "Fn Lock", ["win_lock"] = "\u0411\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u043A\u0430 Win", ["touchpad"] = "\u0422\u0430\u0447\u043F\u0430\u0434",
+            ["hw_on"] = "\u0412\u043A\u043B", ["hw_off"] = "\u0412\u044B\u043A\u043B", ["hw_unavailable"] = "\u0424\u0443\u043D\u043A\u0446\u0438\u044F \u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u0442\u0430 \u0432 WMI \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0435.", ["hw_ready"] = "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u043E", ["hw_error"] = "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C."
         },
         ["eng"] = new Dictionary<string, string>
         {
             ["title"] = "Gigabyte a16 Tuner",
             ["tab_fans"] = "Cooling", ["tab_power"] = "Power & CPU", ["tab_sys"] = "System",
-            ["quiet"] = "Eco", ["balance"] = "Normal", ["turbo"] = "Turbo", ["auto"] = "Power / Auto",
+            ["quiet"] = "Quiet", ["balance"] = "Balanced", ["turbo"] = "Turbo", ["auto"] = "Auto",
             ["tip_info"] = "About", ["tip_gh"] = "Author GitHub",
             ["tip_quiet"] = "Eco — quiet mode, up to ~3500 RPM.",
             ["tip_balance"] = "Normal — balanced mode, up to ~4900 RPM.",
             ["tip_turbo"] = "Turbo — maximum cooling, up to ~6300 RPM.",
-            ["tip_auto"] = "Power / Auto — automatic BIOS/EC control; at ~80 °C fans up to ~5800 RPM.",
+            ["tip_auto"] = "Automatic BIOS/EC control.",
             ["tip_boost"] = "CPU dynamic frequency boost.",
             ["tip_freq"] = "Click the value to type directly and press Enter.",
             ["wmi_missing"] = "GB_WMIACPI not found", ["gigabyte_only"] = "(Gigabyte laptops only)",
@@ -149,13 +187,20 @@ class FanSwitch : Form
             ["plan_created"] = "Custom profile created and active.",
             ["power_applied"] = "Applied & saved: {0} MHz (AC) / {1} MHz (DC).",
             ["power_err"] = "powercfg failed (admin rights required).",
-            ["hw_cpu"] = "Processor (CPU)", ["hw_ram"] = "Memory (RAM)", ["hw_gpu"] = "Graphics (GPU)",
+            ["theme_btn"] = "Color theme", ["sys_temp"] = "Windows temperatures (ACPI)", ["sys_disks"] = "Physical disks", ["sys_battery"] = "Battery",
+            ["hw_model"] = "Laptop model", ["hw_cpu"] = "Processor (CPU)", ["hw_ram"] = "Memory (RAM)", ["hw_gpu"] = "Graphics (GPU)",
             ["hw_os"] = "Operating System", ["hw_bios"] = "BIOS / Firmware",
             ["disp_res"] = "Display Resolution", ["disp_hz"] = "Refresh Rate:",
             ["hz_applied"] = "Refresh rate: {0} Hz", ["hz_err"] = "Failed to change refresh rate.",
             ["startup_off"] = "Autostart: OFF", ["startup_on"] = "Autostart: ON",
-            ["light_btn"] = "Windows Dynamic Lighting",
-            ["tip_light"] = "Open Windows 11 Dynamic Lighting settings (keyboard backlight)."
+            ["light_btn"] = "Keyboard backlight",
+            ["tip_light"] = "Set keyboard backlight color and brightness (HID LampArray).",
+            ["tab_hw"] = "Device", ["tab_keyboard"] = "Keyboard", ["gpu_mode_title"] = "Graphics mode", ["gpu_hybrid"] = "Hybrid", ["gpu_discrete"] = "NVIDIA only",
+            ["keyboard_title"] = "Keyboard backlight", ["keyboard_colors"] = "Colours", ["keyboard_custom"] = "Custom colour...", ["keyboard_off"] = "Turn off", ["keyboard_brightness"] = "Brightness", ["keyboard_rainbow"] = "Rainbow effect", ["keyboard_firmware"] = "Firmware mode (Fn+Space)", ["keyboard_found"] = "Keyboard lighting available", ["keyboard_missing"] = "Keyboard lighting not detected yet", ["keyboard_saved"] = "Saved to registry, applying",
+            ["ab_title"] = "GPU profiles / MSI Afterburner", ["ab_enabled"] = "Load MSI Afterburner profile for each preset", ["ab_not_found"] = "MSI Afterburner not found", ["ab_found"] = "Each cooling preset loads its assigned profile", ["ab_quiet"] = "Quiet", ["ab_balance"] = "Balance", ["ab_auto"] = "Auto", ["ab_turbo"] = "Turbo",
+            ["gpu_reboot"] = "Changes take effect after restart.", ["gpu_hybrid_desc"] = "Hybrid: integrated + NVIDIA graphics, saves battery.", ["gpu_discrete_desc"] = "NVIDIA only: direct discrete GPU mode via MUX.", ["charge_title"] = "Battery charge limit", ["charge_60"] = "60%", ["charge_80"] = "80%", ["charge_100"] = "100%",
+            ["keys_title"] = "Keyboard and touchpad", ["fn_lock"] = "Fn Lock", ["win_lock"] = "Windows key lock", ["touchpad"] = "Touchpad",
+            ["hw_on"] = "On", ["hw_off"] = "Off", ["hw_unavailable"] = "This function is not exposed by the WMI driver.", ["hw_ready"] = "Available", ["hw_error"] = "Could not apply this setting."
         }
     };
 
@@ -173,18 +218,41 @@ class FanSwitch : Form
     }
 
     [STAThread]
-    static void Main()
+    static void Main(string[] args)
     {
         if (!IsAdmin())
         {
             try { Process.Start(new ProcessStartInfo(Application.ExecutablePath) { Verb = "runas", UseShellExecute = true }); }
-            catch { }
+            catch (Exception ex) { MessageBox.Show("Не удалось запустить программу с правами администратора.\r\n\r\n" + ex.Message, "Gigabyte a16 Tuner", MessageBoxButtons.OK, MessageBoxIcon.Error); }
             return;
         }
+        // On supported A16 firmware, register the ACPI-WMI method schema if
+        // Gigabyte's software has not already registered it. This is metadata,
+        // not a hardware driver; the firmware/Windows ACPI provider is still required.
+        try { EnsureGigabyteWmiSchema(); } catch { }
         bool created;
         using (new System.Threading.Mutex(true, "GigabyteA16Tuner_single_instance", out created))
         {
-            if (!created) return;
+            if (!created)
+            {
+                try { using (EventWaitHandle activate = EventWaitHandle.OpenExisting("GigabyteA16Tuner_activate")) activate.Set(); }
+                catch { MessageBox.Show("Программа уже запущена. Проверьте значок Gigabyte a16 Tuner в области уведомлений рядом с часами.", "Gigabyte a16 Tuner", MessageBoxButtons.OK, MessageBoxIcon.Information); }
+                return;
+            }
+            using (EventWaitHandle activateEvent = new EventWaitHandle(false, EventResetMode.AutoReset, "GigabyteA16Tuner_activate"))
+            {
+                Thread activationThread = new Thread(delegate()
+                {
+                    while (true)
+                    {
+                        try { activateEvent.WaitOne(); } catch { break; }
+                        FanSwitch form = instance;
+                        if (form == null || form.IsDisposed || !form.IsHandleCreated) continue;
+                        try { form.BeginInvoke(new MethodInvoker(delegate { form.RestoreFromTray(); })); } catch { }
+                    }
+                });
+                activationThread.IsBackground = true;
+                activationThread.Start();
             Application.EnableVisualStyles();
             Application.SetCompatibleTextRenderingDefault(false);
             Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
@@ -195,17 +263,21 @@ class FanSwitch : Form
                 Environment.Exit(1);
             };
             AppDomain.CurrentDomain.UnhandledException += delegate { if (instance != null) instance.SaveRegistryConfig(); };
-            Application.Run(new FanSwitch());
+                try { Application.Run(new FanSwitch(args != null && Array.Exists(args, delegate(string a) { return string.Equals(a, "--tray", StringComparison.OrdinalIgnoreCase); }))); }
+                catch (Exception ex) { MessageBox.Show("Программа завершилась при запуске.\r\n\r\n" + ex.ToString(), "Gigabyte a16 Tuner", MessageBoxButtons.OK, MessageBoxIcon.Error); }
+            }
         }
     }
 
     static bool IsAdmin() { return new WindowsPrincipal(WindowsIdentity.GetCurrent()).IsInRole(WindowsBuiltInRole.Administrator); }
 
-    FanSwitch()
+    FanSwitch(bool startInTray)
     {
         instance = this;
+        if (startInTray) Shown += delegate { WindowState = FormWindowState.Minimized; };
         FormBorderStyle = FormBorderStyle.FixedSingle;
         MaximizeBox = false;
+        MinimizeBox = true;
         TopMost = true;
         BackColor = BgBase;
         ForeColor = Color.FromArgb(226, 234, 246);
@@ -217,28 +289,38 @@ class FanSwitch : Form
 
         startupEnabled = CheckStartupEnabled();
         DetectHardware();
+        LoadThemeSelection();
+        ApplyThemePalette(false);
+        BackColor = BgBase;
         LoadEmbeddedIcon();
+        SetupTrayIcon();
         BuildTopAndTabs();
         BuildFansTab();
         BuildPowerTab();
         BuildSystemTab();
+        BuildHardwareTab();
+        BuildKeyboardTab();
         LoadSavedRegistryConfig();
+        A16KeyboardLampArray.LoadAndApplySaved();
         SwitchTab("fans");
 
         getObj = First("GB_WMIACPI_Get");
         setObj = First("GB_WMIACPI_Set");
         if (getObj == null || setObj == null) quietBtn.Enabled = balanceBtn.Enabled = turboBtn.Enabled = autoBtn.Enabled = false;
         else { SetMode(startMode); if (mode != "none") SaveRegistryConfig(); }
+        UpdateHardwareControls();
 
         SystemEvents.SessionEnding += delegate { SaveRegistryConfig(); };
         SystemEvents.PowerModeChanged += delegate(object s, PowerModeChangedEventArgs e)
         {
-            if (e.Mode == PowerModes.Resume) reapplyAt = DateTime.Now.AddSeconds(4);
+            if (e.Mode == PowerModes.Resume) { reapplyAt = DateTime.Now.AddSeconds(4); A16KeyboardLampArray.ReapplySaved(); }
         };
         FormClosing += delegate
         {
             if (timer != null) timer.Stop();
             SaveRegistryConfig();
+            if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
+            if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
         };
 
         ApplyLanguage();
@@ -250,9 +332,68 @@ class FanSwitch : Form
         timer.Start();
     }
 
+    void SetupTrayIcon()
+    {
+        trayMenu = new ContextMenuStrip { BackColor = Color.FromArgb(30, 36, 50), ForeColor = Color.FromArgb(228, 236, 248), ShowImageMargin = false };
+        trayOpenItem = new ToolStripMenuItem();
+        trayExitItem = new ToolStripMenuItem();
+        trayOpenItem.Click += delegate { RestoreFromTray(); };
+        trayExitItem.Click += delegate { Close(); };
+        trayMenu.Items.AddRange(new ToolStripItem[] { trayOpenItem, new ToolStripSeparator(), trayExitItem });
+        trayIcon = new NotifyIcon
+        {
+            Icon = Icon ?? SystemIcons.Application,
+            Text = TrayCaption(),
+            ContextMenuStrip = trayMenu,
+            Visible = true
+        };
+        trayIcon.MouseDoubleClick += delegate(object sender, MouseEventArgs e)
+        {
+            if (e.Button == MouseButtons.Left) RestoreFromTray();
+        };
+    }
+
+    string TrayCaption()
+    {
+        string caption = "Gigabyte a16 Tuner - " + laptopModelInfo;
+        return caption.Length > 63 ? caption.Substring(0, 63) : caption;
+    }
+
+    void RestoreFromTray()
+    {
+        if (IsDisposed || Disposing) return;
+        // Keep the minimize handler from hiding the form again while Windows restores it.
+        hiddenToTray = true;
+        WindowState = FormWindowState.Normal;
+        ShowInTaskbar = true;
+        if (!Visible) Show();
+        hiddenToTray = false;
+        BringToFront();
+        Activate();
+    }
+
+    protected override void OnResize(EventArgs e)
+    {
+        base.OnResize(e);
+        if (WindowState == FormWindowState.Minimized && trayIcon != null && !hiddenToTray)
+        {
+            hiddenToTray = true;
+            ShowInTaskbar = false;
+            Hide();
+        }
+    }
+
     protected override void OnHandleCreated(EventArgs e)
     {
         base.OnHandleCreated(e);
+        try
+        {
+            int style = GetWindowLong(Handle, -16);
+            style = (style | 0x00020000) & ~0x00010000;
+            SetWindowLong(Handle, -16, style);
+            SetWindowPos(Handle, IntPtr.Zero, 0, 0, 0, 0, 0x0001 | 0x0002 | 0x0004 | 0x0020);
+        }
+        catch { }
         ApplyDwmGlass();
     }
 
@@ -290,6 +431,16 @@ class FanSwitch : Form
                 if (vBoost != null) boostCheck.Checked = Convert.ToInt32(vBoost) != 0;
                 object vPlan = k.GetValue("PlanIndex");
                 if (vPlan != null) { int pl; if (int.TryParse(vPlan.ToString(), out pl) && pl >= 0 && pl <= 2) planCombo.SelectedIndex = pl; }
+                object vAb = k.GetValue("AfterburnerEnabled"); if (vAb != null) afterburnerEnabled = Convert.ToInt32(vAb) != 0;
+                object vAbQuiet = k.GetValue("AfterburnerQuietProfile"); int abQuiet; if (vAbQuiet != null && int.TryParse(vAbQuiet.ToString(), out abQuiet)) afterburnerQuiet = Math.Max(1, Math.Min(5, abQuiet));
+                object vAbBalance = k.GetValue("AfterburnerBalanceProfile"); int abBalance; if (vAbBalance != null && int.TryParse(vAbBalance.ToString(), out abBalance)) afterburnerBalance = Math.Max(1, Math.Min(5, abBalance));
+                object vAbAuto = k.GetValue("AfterburnerAutoProfile"); int abAuto; if (vAbAuto != null && int.TryParse(vAbAuto.ToString(), out abAuto)) afterburnerAuto = Math.Max(1, Math.Min(5, abAuto));
+                object vAbTurbo = k.GetValue("AfterburnerTurboProfile"); int abTurbo; if (vAbTurbo != null && int.TryParse(vAbTurbo.ToString(), out abTurbo)) afterburnerTurbo = Math.Max(1, Math.Min(5, abTurbo));
+                if (afterburnerCheck != null) afterburnerCheck.Checked = afterburnerEnabled;
+                if (afterburnerQuietProfile != null) afterburnerQuietProfile.Value = afterburnerQuiet;
+                if (afterburnerBalanceProfile != null) afterburnerBalanceProfile.Value = afterburnerBalance;
+                if (afterburnerAutoProfile != null) afterburnerAutoProfile.Value = afterburnerAuto;
+                if (afterburnerTurboProfile != null) afterburnerTurboProfile.Value = afterburnerTurbo;
             }
             ApplyPowerSettings(false);
         }
@@ -309,13 +460,165 @@ class FanSwitch : Form
                 k.SetValue("DcFreq", dcFreqSlider.Value);
                 k.SetValue("TurboBoost", boostCheck.Checked ? 1 : 0);
                 k.SetValue("PlanIndex", Math.Max(0, planCombo.SelectedIndex));
+                k.SetValue("Theme", themeIndex);
+                k.SetValue("ThemeColor", customAccent.ToArgb());
+                k.SetValue("AfterburnerEnabled", afterburnerEnabled ? 1 : 0);
+                k.SetValue("AfterburnerQuietProfile", afterburnerQuietProfile == null ? afterburnerQuiet : (int)afterburnerQuietProfile.Value);
+                k.SetValue("AfterburnerBalanceProfile", afterburnerBalanceProfile == null ? afterburnerBalance : (int)afterburnerBalanceProfile.Value);
+                k.SetValue("AfterburnerAutoProfile", afterburnerAutoProfile == null ? afterburnerAuto : (int)afterburnerAutoProfile.Value);
+                k.SetValue("AfterburnerTurboProfile", afterburnerTurboProfile == null ? afterburnerTurbo : (int)afterburnerTurboProfile.Value);
             }
         }
         catch { }
     }
 
+    void LoadThemeSelection()
+    {
+        try
+        {
+            using (var k = Registry.CurrentUser.OpenSubKey(AppRegKey, false))
+            {
+                object v = k == null ? null : k.GetValue("Theme");
+                int parsed;
+                if (v != null && int.TryParse(v.ToString(), out parsed)) themeIndex = Math.Max(0, Math.Min(3, parsed));
+                object vc = k == null ? null : k.GetValue("ThemeColor");
+                int argb;
+                if (vc != null && int.TryParse(vc.ToString(), out argb)) customAccent = Color.FromArgb(argb);
+            }
+        }
+        catch { themeIndex = 0; }
+    }
+
+    string ThemeName()
+    {
+        if (themeIndex == 3) return lang == "eng" ? "Custom" : "\u0421\u0432\u043E\u044F";
+        if (lang == "eng") return themeIndex == 1 ? "Purple" : (themeIndex == 2 ? "Green" : "Blue");
+        return themeIndex == 1 ? "\u0424\u0438\u043E\u043B\u0435\u0442\u043E\u0432\u0430\u044F" : (themeIndex == 2 ? "\u0417\u0435\u043B\u0451\u043D\u0430\u044F" : "\u0421\u0438\u043D\u044F\u044F");
+    }
+
+    void ApplyThemePalette(bool refreshControls)
+    {
+        Color accent = themeIndex == 1 ? Color.FromArgb(190, 132, 255) : (themeIndex == 2 ? Color.FromArgb(88, 220, 155) : (themeIndex == 3 ? customAccent : Color.FromArgb(74, 164, 255)));
+        SoftSky = Lighten(accent, 0.55f);
+        DeepNavy = Color.FromArgb(240, accent.R, accent.G, accent.B);
+        SoftMint = Lighten(accent, 0.22f);
+        BgBase = Darken(accent, 0.14f);
+        BgCard = Color.FromArgb(226, Darken(accent, 0.22f).R, Darken(accent, 0.22f).G, Darken(accent, 0.22f).B);
+        BgPill = Color.FromArgb(200, Darken(accent, 0.12f).R, Darken(accent, 0.12f).G, Darken(accent, 0.12f).B);
+        BgCtrl = Color.FromArgb(205, Darken(accent, 0.30f).R, Darken(accent, 0.30f).G, Darken(accent, 0.30f).B);
+        BorderSoft = Color.FromArgb(75, Lighten(accent, 0.14f).R, Lighten(accent, 0.14f).G, Lighten(accent, 0.14f).B);
+        SoftCoral = Color.FromArgb(255, 235, 105, 115);
+        if (!refreshControls || titleLabel == null) return;
+        BackColor = BgBase;
+        ApplyDwmGlass();
+        infoBtn.BaseColor = langBtn.BaseColor = ghBtn.BaseColor = BgCtrl;
+        infoBtn.BorderColor = langBtn.BorderColor = ghBtn.BorderColor = BorderSoft;
+        themeBtn.BaseColor = BgCtrl;
+        themeBtn.BorderColor = BorderSoft;
+        createPlanBtn.BaseColor = DeepNavy;
+        applyPowerBtn.BaseColor = DeepNavy;
+        acFreqBadge.AccentColor = acFreqSlider.ActiveColor = SoftSky;
+        dcFreqBadge.AccentColor = dcFreqSlider.ActiveColor = SoftMint;
+        planCombo.AccentColor = hzCombo.AccentColor = SoftSky;
+        cpuDutyBar.FillColor = SoftSky; gpuDutyBar.FillColor = SoftMint;
+        if (cpuIconBox != null) SetThemeIcon(cpuIconBox, "cpu-tower.png");
+        if (gpuIconBox != null) SetThemeIcon(gpuIconBox, "gpu.png");
+        if (afterburnerQuietProfile != null) afterburnerQuietProfile.SetPalette(BgCtrl, SoftSky);
+        if (afterburnerBalanceProfile != null) afterburnerBalanceProfile.SetPalette(BgCtrl, SoftSky);
+        if (afterburnerAutoProfile != null) afterburnerAutoProfile.SetPalette(BgCtrl, SoftSky);
+        if (afterburnerTurboProfile != null) afterburnerTurboProfile.SetPalette(BgCtrl, SoftSky);
+        if (keyboardBrightness != null) { keyboardBrightness.ActiveColor = SoftSky; keyboardBrightness.TrackColor = BgPill; keyboardBrightness.Invalidate(); }
+        themeBtn.ForeColor = SoftSky;
+        toolTip.BackColor = DeepNavy; toolTip.ForeColor = SoftSky;
+        RefreshThemePanels(this);
+        themeBtn.Text = T("theme_btn") + ": " + ThemeName();
+        SwitchTab(currentTab);
+        UpdateButtons();
+        UpdateStartupBtn();
+        UpdateHardwareControls();
+    }
+
+    static Color Darken(Color c, float factor)
+    {
+        return Color.FromArgb((int)(c.R * factor), (int)(c.G * factor), (int)(c.B * factor));
+    }
+
+    static Color Lighten(Color c, float amount)
+    {
+        return Color.FromArgb((int)(c.R + (255 - c.R) * amount), (int)(c.G + (255 - c.G) * amount), (int)(c.B + (255 - c.B) * amount));
+    }
+
+    public static Color ContrastText(Color background)
+    {
+        Func<byte, double> linear = delegate(byte value)
+        {
+            double c = value / 255.0;
+            return c <= 0.04045 ? c / 12.92 : Math.Pow((c + 0.055) / 1.055, 2.4);
+        };
+        double luminance = 0.2126 * linear(background.R) + 0.7152 * linear(background.G) + 0.0722 * linear(background.B);
+        return luminance > 0.179 ? Color.FromArgb(18, 21, 29) : Color.FromArgb(248, 250, 255);
+    }
+
+    void OpenThemePalette()
+    {
+        using (var dialog = new ColorDialog
+        {
+            Color = themeIndex == 3 ? customAccent : SoftSky,
+            AllowFullOpen = true,
+            FullOpen = true,
+            AnyColor = true,
+            SolidColorOnly = true,
+            CustomColors = new int[]
+            {
+                ColorTranslator.ToWin32(Color.FromArgb(74, 164, 255)),
+                ColorTranslator.ToWin32(Color.FromArgb(190, 132, 255)),
+                ColorTranslator.ToWin32(Color.FromArgb(88, 220, 155))
+            }
+        })
+        {
+            if (dialog.ShowDialog(this) != DialogResult.OK) return;
+            customAccent = dialog.Color;
+            themeIndex = 3;
+            ApplyThemePalette(true);
+            SaveRegistryConfig();
+        }
+    }
+
+    void SetThemeIcon(PictureBox box, string resourceName)
+    {
+        Image previous = box.Image;
+        box.Image = LoadTintedImg(resourceName, 26, SoftSky);
+        if (previous != null) previous.Dispose();
+    }
+
+    void RefreshThemePanels(Control parent)
+    {
+        foreach (Control c in parent.Controls)
+        {
+            RoundedPanel panel = c as RoundedPanel;
+            if (panel != null) { panel.FillColor = BgCard; panel.BorderColor = BorderSoft; panel.Invalidate(); }
+            RefreshThemePanels(c);
+        }
+    }
+
     void DetectHardware()
     {
+        try
+        {
+            using (var s = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
+            foreach (ManagementObject mo in s.Get())
+            {
+                string maker = CleanHw((mo["Manufacturer"] ?? "").ToString());
+                string modelName = CleanHw((mo["Model"] ?? "").ToString());
+                if (maker.IndexOf("Gigabyte", StringComparison.OrdinalIgnoreCase) >= 0) maker = "GIGABYTE";
+                if (modelName.Length > 0 && maker.Length > 0 && modelName.IndexOf(maker, StringComparison.OrdinalIgnoreCase) >= 0) maker = "";
+                laptopModelInfo = (maker + " " + modelName).Trim();
+                if (laptopModelInfo.Length == 0) laptopModelInfo = "Unknown model";
+                break;
+            }
+        }
+        catch { }
+
         try
         {
             using (var s = new ManagementObjectSearcher("SELECT Name, MaxClockSpeed FROM Win32_Processor"))
@@ -390,6 +693,116 @@ class FanSwitch : Form
             }
         }
         catch { }
+
+        DetectPhysicalDisks();
+        DetectBattery();
+    }
+
+    void DetectPhysicalDisks()
+    {
+        try
+        {
+            var found = new List<string>();
+            using (var s = new ManagementObjectSearcher("SELECT Model, Size FROM Win32_DiskDrive"))
+            foreach (ManagementObject mo in s.Get())
+            {
+                string modelName = CleanHw((mo["Model"] ?? "Disk drive").ToString());
+                double size;
+                string capacity = double.TryParse((mo["Size"] ?? "0").ToString(), out size) && size > 0
+                    ? " (" + Math.Round(size / 1000000000000.0, 2) + " TB)" : "";
+                found.Add(modelName + capacity);
+            }
+            diskInfo = found.Count > 0 ? string.Join("; ", found.ToArray()) : "No physical disks detected";
+        }
+        catch { diskInfo = "Physical disk information unavailable"; }
+    }
+
+    void DetectBattery()
+    {
+        int charge = -1; double design = 0, full = 0; bool found = false;
+        try
+        {
+            using (var s = new ManagementObjectSearcher("SELECT EstimatedChargeRemaining, DesignCapacity, FullChargeCapacity FROM Win32_Battery"))
+            foreach (ManagementObject mo in s.Get())
+            {
+                found = true;
+                if (mo["EstimatedChargeRemaining"] != null) charge = Convert.ToInt32(mo["EstimatedChargeRemaining"]);
+                if (mo["DesignCapacity"] != null) design += Convert.ToDouble(mo["DesignCapacity"]);
+                if (mo["FullChargeCapacity"] != null) full += Convert.ToDouble(mo["FullChargeCapacity"]);
+            }
+        }
+        catch { }
+        if (!found) { batteryInfo = ""; batteryCharge = batteryCycles = batteryWear = -1; return; }
+        batteryCharge = charge;
+
+        try
+        {
+            using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT DesignedCapacity FROM BatteryStaticData"))
+            foreach (ManagementObject mo in s.Get())
+                if (design <= 0 && mo["DesignedCapacity"] != null) design += Convert.ToDouble(mo["DesignedCapacity"]);
+        }
+        catch { }
+        try
+        {
+            using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT FullChargedCapacity FROM BatteryFullChargedCapacity"))
+            foreach (ManagementObject mo in s.Get())
+                if (full <= 0 && mo["FullChargedCapacity"] != null) full += Convert.ToDouble(mo["FullChargedCapacity"]);
+        }
+        catch { }
+        try
+        {
+            using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT CycleCount FROM BatteryCycleCount"))
+            foreach (ManagementObject mo in s.Get())
+                if (batteryCycles < 0 && mo["CycleCount"] != null)
+                {
+                    int count = Convert.ToInt32(mo["CycleCount"]);
+                    if (count > 0) batteryCycles = count;
+                }
+        }
+        catch { }
+        if (design > 0 && full > 0) batteryWear = Math.Max(0, Math.Min(100, (int)Math.Round((1.0 - full / design) * 100)));
+        batteryInfo = FormatBatteryInfo();
+    }
+
+    string FormatBatteryInfo()
+    {
+        if (batteryCharge < 0 && batteryCycles < 0 && batteryWear < 0)
+            return lang == "ru" ? "\u0414\u0430\u043D\u043D\u044B\u0435 \u0431\u0430\u0442\u0430\u0440\u0435\u0438 \u043D\u0435\u0434\u043E\u0441\u0442\u0443\u043F\u043D\u044B" : "Battery data unavailable";
+        var parts = new List<string>();
+        if (batteryCharge >= 0) parts.Add((lang == "ru" ? "\u0417\u0430\u0440\u044F\u0434 " : "Charge ") + batteryCharge + "%");
+        if (batteryCycles >= 0) parts.Add((lang == "ru" ? "\u0426\u0438\u043A\u043B\u044B " : "Cycles ") + batteryCycles);
+        else parts.Add(lang == "ru" ? "\u0426\u0438\u043A\u043B\u044B \u2014" : "Cycles n/a");
+        if (batteryWear >= 0) parts.Add((lang == "ru" ? "\u0418\u0437\u043D\u043E\u0441 " : "Wear ") + batteryWear + "%");
+        else parts.Add(lang == "ru" ? "\u0418\u0437\u043D\u043E\u0441 \u2014" : "Wear n/a");
+        return string.Join("  |  ", parts.ToArray());
+    }
+
+    void DetectWindowsThermalZones()
+    {
+        try
+        {
+            var found = new List<string>();
+            using (var s = new ManagementObjectSearcher("root\\WMI", "SELECT InstanceName, CurrentTemperature FROM MSAcpi_ThermalZoneTemperature"))
+            foreach (ManagementObject mo in s.Get())
+            {
+                if (mo["CurrentTemperature"] == null) continue;
+                double celsius = Convert.ToDouble(mo["CurrentTemperature"]) / 10.0 - 273.15;
+                if (celsius < 0 || celsius > 120) continue;
+                string zone = (mo["InstanceName"] ?? "ACPI").ToString();
+                int slash = zone.LastIndexOf('\\');
+                if (slash >= 0) zone = zone.Substring(slash + 1);
+                found.Add(zone + " " + Math.Round(celsius) + " °C");
+            }
+            thermalInfo = found.Count > 0 ? string.Join("; ", found.ToArray()) : "Windows thermal zones unavailable";
+        }
+        catch { thermalInfo = "Windows thermal zones unavailable"; }
+    }
+
+    static Color GpuManufacturerColor(string name)
+    {
+        if (name.IndexOf("NVIDIA", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(110, 224, 122);
+        if (name.IndexOf("AMD", StringComparison.OrdinalIgnoreCase) >= 0 || name.IndexOf("Radeon", StringComparison.OrdinalIgnoreCase) >= 0) return Color.FromArgb(255, 116, 116);
+        return Color.FromArgb(228, 236, 248);
     }
 
     static string DdrName(int smbios, int legacy, int speed)
@@ -430,7 +843,7 @@ class FanSwitch : Form
         }
         else
         {
-            string args = string.Format("/Create /TN \"{0}\" /TR \"\\\"{1}\\\"\" /SC ONLOGON /RL HIGHEST /F", AppRegName, Application.ExecutablePath);
+            string args = string.Format("/Create /TN \"{0}\" /TR \"\\\"{1}\\\" --tray\" /SC ONLOGON /RL HIGHEST /F", AppRegName, Application.ExecutablePath);
             if (RunSchTasks(args))
                 startupEnabled = true;
         }
@@ -553,27 +966,36 @@ class FanSwitch : Form
         var pill = new RoundedPanel { Left = 18, Top = 48, Width = 432, Height = 38, Radius = 14, FillColor = BgPill, BorderColor = BorderSoft };
         Controls.Add(pill);
 
-        int bw = (pill.Width - 16) / 3;
-        tabFansBtn = new RoundedButton { Left = 4, Top = 4, Width = bw, Height = 30, Radius = 10, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-        tabPowerBtn = new RoundedButton { Left = 8 + bw, Top = 4, Width = bw, Height = 30, Radius = 10, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-        tabSysBtn = new RoundedButton { Left = 12 + bw * 2, Top = 4, Width = pill.Width - (12 + bw * 2) - 4, Height = 30, Radius = 10, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
-
+        int bw = 84;
+        Font tabFont = new Font("Segoe UI", 7f, FontStyle.Bold);
+        tabFansBtn = new RoundedButton { Left = 4, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
+        tabPowerBtn = new RoundedButton { Left = 89, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
+        tabSysBtn = new RoundedButton { Left = 174, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
+        tabKeyboardBtn = new RoundedButton { Left = 259, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
+        tabHwBtn = new RoundedButton { Left = 344, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
         tabFansBtn.Click += delegate { SwitchTab("fans"); };
         tabPowerBtn.Click += delegate { SwitchTab("power"); };
         tabSysBtn.Click += delegate { SwitchTab("sys"); };
-        pill.Controls.AddRange(new Control[] { tabFansBtn, tabPowerBtn, tabSysBtn });
+        tabKeyboardBtn.Click += delegate { SwitchTab("keyboard"); };
+        tabHwBtn.Click += delegate { SwitchTab("hw"); };
+        pill.Controls.AddRange(new Control[] { tabFansBtn, tabPowerBtn, tabSysBtn, tabKeyboardBtn, tabHwBtn });
     }
 
     void SwitchTab(string t)
     {
+        currentTab = t;
         fansPanel.Visible = t == "fans";
         powerPanel.Visible = t == "power";
         sysPanel.Visible = t == "sys";
+        hwPanel.Visible = t == "hw";
+        keyboardPanel.Visible = t == "keyboard";
         SetSeg(tabFansBtn, t == "fans");
         SetSeg(tabPowerBtn, t == "power");
         SetSeg(tabSysBtn, t == "sys");
+        SetSeg(tabHwBtn, t == "hw");
+        SetSeg(tabKeyboardBtn, t == "keyboard");
 
-        int contentH = t == "fans" ? fansHeight : (t == "power" ? powerHeight : sysHeight);
+        int contentH = t == "fans" ? fansHeight : (t == "power" ? powerHeight : (t == "sys" ? sysHeight : (t == "keyboard" ? keyboardHeight : hwHeight)));
         ClientSize = new Size(ClientSize.Width, 96 + contentH + 14);
     }
 
@@ -592,18 +1014,18 @@ class FanSwitch : Form
 
         Font mono = new Font("Consolas", 10.5f, FontStyle.Bold);
         Image cpuImg = LoadTintedImg("cpu-tower.png", 26, SoftSky);
-        Image gpuImg = LoadTintedImg("gpu.png", 26, SoftMint);
+        Image gpuImg = LoadTintedImg("gpu.png", 26, SoftSky);
 
         var cpuCard = new RoundedPanel { Left = 18, Top = 0, Width = 432, Height = 54, Radius = 13, FillColor = BgCard, BorderColor = BorderSoft };
         fansPanel.Controls.Add(cpuCard);
-        if (cpuImg != null) cpuCard.Controls.Add(new PictureBox { Left = 14, Top = 13, Width = 26, Height = 26, Image = cpuImg, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent });
+        if (cpuImg != null) { cpuIconBox = new PictureBox { Left = 14, Top = 13, Width = 26, Height = 26, Image = cpuImg, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent }; cpuCard.Controls.Add(cpuIconBox); }
         cpuLabel = MakeLabel(46, 8, 370, 20, mono, Color.FromArgb(228, 236, 248), ContentAlignment.MiddleCenter);
         cpuDutyBar = new GlassBar { Left = 48, Top = 35, Width = 336, Height = 5, FillColor = SoftSky };
         cpuCard.Controls.AddRange(new Control[] { cpuLabel, cpuDutyBar });
 
         var gpuCard = new RoundedPanel { Left = 18, Top = 60, Width = 432, Height = 54, Radius = 13, FillColor = BgCard, BorderColor = BorderSoft };
         fansPanel.Controls.Add(gpuCard);
-        if (gpuImg != null) gpuCard.Controls.Add(new PictureBox { Left = 14, Top = 13, Width = 26, Height = 26, Image = gpuImg, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent });
+        if (gpuImg != null) { gpuIconBox = new PictureBox { Left = 14, Top = 13, Width = 26, Height = 26, Image = gpuImg, SizeMode = PictureBoxSizeMode.Zoom, BackColor = Color.Transparent }; gpuCard.Controls.Add(gpuIconBox); }
         gpuLabel = MakeLabel(46, 8, 370, 20, mono, Color.FromArgb(228, 236, 248), ContentAlignment.MiddleCenter);
         gpuDutyBar = new GlassBar { Left = 48, Top = 35, Width = 336, Height = 5, FillColor = SoftMint };
         gpuCard.Controls.AddRange(new Control[] { gpuLabel, gpuDutyBar });
@@ -611,10 +1033,14 @@ class FanSwitch : Form
         warnLabel = MakeLabel(18, 118, 432, 16, new Font("Segoe UI", 8f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleCenter);
         fansPanel.Controls.Add(warnLabel);
 
-        quietBtn = new RoundedButton { Left = 18, Top = 140, Width = 210, Height = 72, Radius = 14, Font = new Font("Segoe UI", 13f, FontStyle.Bold) };
-        balanceBtn = new RoundedButton { Left = 240, Top = 140, Width = 210, Height = 72, Radius = 14, Font = new Font("Segoe UI", 13f, FontStyle.Bold) };
-        autoBtn = new RoundedButton { Left = 18, Top = 220, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold) };
-        turboBtn = new RoundedButton { Left = 240, Top = 220, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 13f, FontStyle.Bold) };
+        quietBtn = new RoundedButton { Left = 18, Top = 140, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold) };
+        balanceBtn = new RoundedButton { Left = 240, Top = 140, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold) };
+        autoBtn = new RoundedButton { Left = 18, Top = 212, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold) };
+        turboBtn = new RoundedButton { Left = 240, Top = 212, Width = 210, Height = 64, Radius = 14, Font = new Font("Segoe UI", 12.5f, FontStyle.Bold) };
+        quietBtn.IconImage = MakeModeIcon("quiet");
+        balanceBtn.IconImage = MakeModeIcon("balance");
+        autoBtn.IconImage = MakeModeIcon("auto");
+        turboBtn.IconImage = MakeModeIcon("turbo");
 
         quietBtn.Click += delegate { note = ""; SetMode("quiet"); SaveRegistryConfig(); UpdateButtons(); };
         balanceBtn.Click += delegate { note = ""; SetMode("balance"); SaveRegistryConfig(); UpdateButtons(); };
@@ -624,6 +1050,51 @@ class FanSwitch : Form
 
         fansHeight = 284;
         fansPanel.Height = fansHeight;
+    }
+
+    static Image MakeModeIcon(string modeName)
+    {
+        var bmp = new Bitmap(28, 28);
+        using (var g = Graphics.FromImage(bmp))
+        {
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            if (modeName == "quiet")
+            {
+                using (var p = new GraphicsPath())
+                {
+                    p.AddBezier(4, 22, 1, 11, 9, 2, 23, 4);
+                    p.AddBezier(23, 4, 25, 16, 16, 26, 4, 22);
+                    using (var b = new LinearGradientBrush(new Rectangle(3, 3, 22, 22), Color.FromArgb(190, 255, 116), Color.FromArgb(34, 160, 82), 45f)) g.FillPath(b, p);
+                    using (var pen = new Pen(Color.FromArgb(20, 92, 48), 1.2f)) g.DrawPath(pen, p);
+                    using (var vein = new Pen(Color.FromArgb(210, 255, 190), 1.2f)) g.DrawBezier(vein, 5, 21, 12, 17, 15, 11, 21, 5);
+                }
+            }
+            else if (modeName == "balance")
+            {
+                using (var b = new SolidBrush(Color.FromArgb(57, 210, 190))) g.FillEllipse(b, 3, 3, 22, 22);
+                using (var p = new Pen(Color.FromArgb(225, 255, 255, 255), 2f)) { g.DrawEllipse(p, 4, 4, 20, 20); g.DrawLine(p, 8, 14, 20, 14); }
+                using (var b = new SolidBrush(Color.FromArgb(26, 90, 90))) g.FillEllipse(b, 11, 11, 6, 6);
+            }
+            else if (modeName == "turbo")
+            {
+                using (var p = new GraphicsPath())
+                {
+                    p.AddPolygon(new Point[] { new Point(16, 1), new Point(6, 15), new Point(12, 15), new Point(10, 27), new Point(22, 11), new Point(16, 11) });
+                    using (var b = new LinearGradientBrush(new Rectangle(5, 1, 18, 26), Color.FromArgb(255, 238, 92), Color.FromArgb(245, 112, 24), 45f)) g.FillPath(b, p);
+                    using (var pen = new Pen(Color.FromArgb(190, 82, 20), 1f)) g.DrawPath(pen, p);
+                }
+            }
+            else
+            {
+                using (var p = new Pen(Color.FromArgb(95, 190, 255), 3f)) g.DrawArc(p, 4, 4, 20, 20, 35, 285);
+                using (var p = new GraphicsPath())
+                {
+                    p.AddPolygon(new Point[] { new Point(20, 3), new Point(26, 10), new Point(17, 10) });
+                    using (var b = new SolidBrush(Color.FromArgb(95, 190, 255))) g.FillPath(b, p);
+                }
+            }
+        }
+        return bmp;
     }
 
     void BuildPowerTab()
@@ -702,25 +1173,39 @@ class FanSwitch : Form
         Controls.Add(sysPanel);
 
         bool twoGpu = gpuListInfo.Count > 1;
-        int hwH = twoGpu ? 260 : 240;
+        int hwH = twoGpu ? 296 : 276;
         var hwCard = new RoundedPanel { Left = 18, Top = 0, Width = 432, Height = hwH, Radius = 15, FillColor = BgCard, BorderColor = BorderSoft };
         sysPanel.Controls.Add(hwCard);
 
-        var tCpu = SysTitle(hwCard, 11, "hw_cpu");
-        SysVal(hwCard, 27, cpuNameInfo, SoftSky);
-        var tRam = SysTitle(hwCard, 52, "hw_ram");
-        SysVal(hwCard, 68, ramInfo, SoftMint);
-        var tGpu = SysTitle(hwCard, 93, "hw_gpu");
-        SysVal(hwCard, 109, twoGpu ? "1. " + gpuListInfo[0] : gpuListInfo[0], Color.FromArgb(228, 206, 148));
-        if (twoGpu) SysVal(hwCard, 129, "2. " + gpuListInfo[1], Color.FromArgb(214, 184, 134));
+        var tModel = SysTitle(hwCard, 10, "hw_model");
+        SysVal(hwCard, 26, laptopModelInfo, SoftSky);
+        var tCpu = SysTitle(hwCard, 49, "hw_cpu");
+        SysVal(hwCard, 65, cpuNameInfo, SoftSky);
+        var tRam = SysTitle(hwCard, 88, "hw_ram");
+        SysVal(hwCard, 104, ramInfo, SoftMint);
+        var tGpu = SysTitle(hwCard, 127, "hw_gpu");
+        SysVal(hwCard, 143, twoGpu ? "1. " + gpuListInfo[0] : gpuListInfo[0], GpuManufacturerColor(gpuListInfo[0]));
+        if (twoGpu) SysVal(hwCard, 163, "2. " + gpuListInfo[1], GpuManufacturerColor(gpuListInfo[1]));
 
-        int yOff = twoGpu ? 154 : 134;
+        int yOff = twoGpu ? 188 : 168;
         var tOs = SysTitle(hwCard, yOff, "hw_os");
         SysVal(hwCard, yOff + 16, osInfo, Color.FromArgb(196, 208, 228));
         var tBios = SysTitle(hwCard, yOff + 41, "hw_bios");
         SysVal(hwCard, yOff + 57, biosInfo, Color.FromArgb(196, 208, 228));
 
-        int dispTop = hwH + 8;
+        int healthTop = hwH + 8;
+        int healthH = 112;
+        var healthCard = new RoundedPanel { Left = 18, Top = healthTop, Width = 432, Height = healthH, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
+        sysPanel.Controls.Add(healthCard);
+        var tDisks = SysTitle(healthCard, 8, "sys_disks");
+        string[] drives = string.IsNullOrEmpty(diskInfo) ? new string[0] : diskInfo.Split(new[] { "; " }, StringSplitOptions.RemoveEmptyEntries);
+        SysVal(healthCard, 23, drives.Length > 0 ? "1. " + drives[0] : "—", Color.FromArgb(208, 220, 238));
+        SysVal(healthCard, 41, drives.Length > 1 ? "2. " + drives[1] : "", Color.FromArgb(208, 220, 238));
+        var tBattery = SysTitle(healthCard, 65, "sys_battery");
+        batteryInfoLabel = SysVal(healthCard, 80, batteryInfo, SoftMint);
+        healthCard.Tag = new Label[] { tDisks, tBattery };
+
+        int dispTop = healthTop + healthH + 8;
         int dispH = 96;
         var dispCard = new RoundedPanel { Left = 18, Top = dispTop, Width = 432, Height = dispH, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
         sysPanel.Controls.Add(dispCard);
@@ -738,25 +1223,244 @@ class FanSwitch : Form
         startupBtn.Click += delegate { ToggleStartup(); };
         sysPanel.Controls.Add(startupBtn);
 
-        lightBtn = new RoundedButton { Left = 18, Top = btnTop + 52, Width = 432, Height = 44, Radius = 13, BaseColor = BgCtrl, BorderColor = BorderSoft, ForeColor = SoftSky, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
-        lightBtn.Click += delegate { OpenDynamicLighting(); };
-        sysPanel.Controls.Add(lightBtn);
 
-        hwCard.Tag = new Label[] { tCpu, tRam, tGpu, tOs, tBios };
+        themeBtn = new RoundedButton { Left = 18, Top = btnTop + 52, Width = 432, Height = 44, Radius = 13, BaseColor = BgCtrl, BorderColor = BorderSoft, ForeColor = SoftSky, Font = new Font("Segoe UI", 9.2f, FontStyle.Bold) };
+        themeBtn.Click += delegate { OpenThemePalette(); };
+        themeBtn.Text = T("theme_btn") + ": " + ThemeName();
+        sysPanel.Controls.Add(themeBtn);
+
+        hwCard.Tag = new Label[] { tModel, tCpu, tRam, tGpu, tOs, tBios };
         PopulateDisplayModes();
 
         sysHeight = btnTop + 52 + 44;
         sysPanel.Height = sysHeight;
     }
 
-    // Подсветкой клавиатуры управляет сама Windows 11 (Dynamic Lighting) — WMI не используется.
-    void OpenDynamicLighting()
+    void BuildKeyboardTab()
     {
-        try { Process.Start(new ProcessStartInfo("ms-settings:personalization-lighting") { UseShellExecute = true }); }
-        catch
+        keyboardPanel = new Panel { Left = 0, Top = 96, Width = ClientSize.Width, Height = 316, BackColor = Color.Transparent, Visible = false };
+        Controls.Add(keyboardPanel);
+        var card = new RoundedPanel { Left = 18, Top = 0, Width = 432, Height = 306, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
+        keyboardPanel.Controls.Add(card);
+        card.Controls.Add(MakeLabel(16, 10, 396, 18, new Font("Segoe UI", 8.8f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleLeft, false, "", "keyboard_title"));
+        Color savedColor; int savedBrightness; bool savedRainbow, savedEnabled;
+        KeyboardLampService.ReadSettings(out savedColor, out savedBrightness, out savedRainbow, out savedEnabled);
+        keyboardColor = savedColor;
+        card.Controls.Add(MakeLabel(16, 38, 396, 18, new Font("Segoe UI", 8.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleLeft, false, "", "keyboard_colors"));
+        Color[] colors = { Color.White, Color.Red, Color.FromArgb(255, 128, 0), Color.Lime, Color.Cyan, Color.FromArgb(0, 96, 255), Color.FromArgb(160, 32, 240), Color.FromArgb(255, 0, 170) };
+        for (int i = 0; i < colors.Length; i++)
         {
-            try { Process.Start(new ProcessStartInfo("ms-settings:") { UseShellExecute = true }); } catch { }
+            int index = i; var swatch = new RoundedButton { Left = 17 + i * 49, Top = 60, Width = 34, Height = 27, Radius = 8, BaseColor = colors[i], BorderColor = BorderSoft, ForeColor = ContrastText(colors[i]), Font = new Font("Segoe UI", 7f, FontStyle.Bold), Text = "" };
+            swatch.Click += delegate { SetKeyboardColor(colors[index]); ApplyKeyboardLight(); }; card.Controls.Add(swatch);
         }
+        keyboardCustomBtn = HwButton(16, 98, 192, 30, "keyboard_custom");
+        keyboardOffBtn = HwButton(224, 98, 192, 30, "keyboard_off");
+        keyboardCustomBtn.Click += delegate { ChooseKeyboardColor(); };
+        keyboardOffBtn.Click += delegate { keyboardRainbow.Checked = false; keyboardBrightness.Value = 0; ApplyKeyboardLight(); };
+        card.Controls.AddRange(new Control[] { keyboardCustomBtn, keyboardOffBtn });
+        card.Controls.Add(MakeLabel(16, 137, 290, 18, new Font("Segoe UI", 8.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleLeft, false, "", "keyboard_brightness"));
+        keyboardPercent = MakeLabel(350, 137, 66, 18, new Font("Segoe UI", 8.4f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleRight);
+        keyboardBrightness = new ModernSlider { Left = 18, Top = 165, Width = 396, Height = 22, Minimum = 0, Maximum = 100, Step = 1, Value = Math.Max(0, Math.Min(100, savedBrightness)), ActiveColor = SoftSky, TrackColor = BgPill };
+        keyboardPercent.Text = keyboardBrightness.Value + "%";
+        keyboardBrightness.ValueChanged += delegate { keyboardPercent.Text = keyboardBrightness.Value + "%"; ApplyKeyboardLight(); };
+        keyboardRainbow = new CheckBox { Left = 16, Top = 197, Width = 400, Height = 24, BackColor = Color.Transparent, ForeColor = Color.FromArgb(224, 233, 247), Font = new Font("Segoe UI", 8.2f, FontStyle.Bold), Checked = savedEnabled && savedRainbow, Tag = "keyboard_rainbow" };
+        keyboardRainbow.CheckedChanged += delegate { ApplyKeyboardLight(); };
+        keyboardFirmwareBtn = HwButton(16, 227, 400, 30, "keyboard_firmware");
+        keyboardFirmwareBtn.Click += delegate { RestoreKeyboardFirmware(); };
+        keyboardStatus = MakeLabel(16, 265, 400, 24, new Font("Segoe UI", 7.7f), SoftMint, ContentAlignment.MiddleLeft, true, "");
+        card.Controls.AddRange(new Control[] { keyboardPercent, keyboardBrightness, keyboardRainbow, keyboardFirmwareBtn, keyboardStatus });
+        keyboardAvailable = false; try { keyboardAvailable = A16KeyboardLampArray.Available(); } catch { }
+        UpdateKeyboardControls();
+        keyboardHeight = 316;
+    }
+
+    void UpdateKeyboardControls()
+    {
+        if (keyboardBrightness == null) return;
+        keyboardStatus.Text = T(keyboardAvailable ? "keyboard_found" : "keyboard_missing");
+        keyboardStatus.ForeColor = keyboardAvailable ? SoftMint : SoftCoral;
+        // Keep controls usable when HID is temporarily unavailable; the worker retries writes.
+        keyboardBrightness.Enabled = keyboardRainbow.Enabled = keyboardCustomBtn.Enabled = keyboardOffBtn.Enabled = true;
+    }
+
+    void SetKeyboardColor(Color color)
+    {
+        keyboardColor = color;
+    }
+
+    void ChooseKeyboardColor()
+    {
+        using (ColorDialog d = new ColorDialog { Color = keyboardColor, FullOpen = true, SolidColorOnly = true })
+            if (d.ShowDialog(this) == DialogResult.OK) { SetKeyboardColor(d.Color); ApplyKeyboardLight(); }
+    }
+
+    void ApplyKeyboardLight()
+    {
+        if (keyboardBrightness == null) return;
+        if (keyboardRainbow.Checked) A16KeyboardLampArray.SetRainbow(keyboardColor, keyboardBrightness.Value);
+        else A16KeyboardLampArray.SetColor(keyboardColor, keyboardBrightness.Value);
+        keyboardStatus.Text = T("keyboard_saved");
+        keyboardStatus.ForeColor = SoftMint;
+    }
+
+    void RestoreKeyboardFirmware()
+    {
+        KeyboardLampService.Save(keyboardColor, keyboardBrightness.Value, false, false);
+        A16KeyboardLampArray.FirmwareMode();
+        keyboardRainbow.Checked = false;
+        keyboardStatus.Text = T("keyboard_firmware");
+        keyboardStatus.ForeColor = SoftMint;
+    }
+    void BuildHardwareTab()
+    {
+        hwPanel = new Panel { Left = 0, Top = 96, Width = ClientSize.Width, Height = 334, BackColor = Color.Transparent, Visible = false };
+        Controls.Add(hwPanel);
+        gpuDeviceCard = new RoundedPanel { Left = 18, Top = 148, Width = 432, Height = 76, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
+        chargeDeviceCard = new RoundedPanel { Left = 18, Top = 232, Width = 432, Height = 94, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
+        afterburnerCard = new RoundedPanel { Left = 18, Top = 0, Width = 432, Height = 140, Radius = 14, FillColor = BgCard, BorderColor = BorderSoft };
+        hwPanel.Controls.AddRange(new Control[] { gpuDeviceCard, chargeDeviceCard, afterburnerCard });
+        gpuDeviceCard.Controls.Add(MakeLabel(16, 8, 396, 18, new Font("Segoe UI", 8.8f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleLeft, false, "", "gpu_mode_title"));
+        gpuHybridBtn = HwButton(16, 31, 192, 34, "gpu_hybrid"); gpuDiscreteBtn = HwButton(224, 31, 192, 34, "gpu_discrete");
+        gpuHybridBtn.Click += delegate { SetGpuMode(0); }; gpuDiscreteBtn.Click += delegate { SetGpuMode(1); };
+        gpuDeviceCard.Controls.AddRange(new Control[] { gpuHybridBtn, gpuDiscreteBtn });
+        toolTip.SetToolTip(gpuHybridBtn, T("gpu_hybrid_desc")); toolTip.SetToolTip(gpuDiscreteBtn, T("gpu_discrete_desc"));
+        chargeDeviceCard.Controls.Add(MakeLabel(16, 8, 396, 18, new Font("Segoe UI", 8.8f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleLeft, false, "", "charge_title"));
+        charge60Btn = HwButton(16, 31, 120, 34, "charge_60"); charge80Btn = HwButton(156, 31, 120, 34, "charge_80"); charge100Btn = HwButton(296, 31, 120, 34, "charge_100");
+        charge60Btn.Click += delegate { SetChargeLimit(60); }; charge80Btn.Click += delegate { SetChargeLimit(80); }; charge100Btn.Click += delegate { SetChargeLimit(100); };
+        hwChargeStatus = MakeLabel(16, 67, 400, 18, new Font("Segoe UI", 7.6f), SoftMint, ContentAlignment.MiddleLeft, true, "");
+        chargeDeviceCard.Controls.AddRange(new Control[] { charge60Btn, charge80Btn, charge100Btn, hwChargeStatus });
+        afterburnerExe = FindAfterburnerExe();
+        afterburnerCard.Controls.Add(MakeLabel(16, 8, 396, 18, new Font("Segoe UI", 8.8f, FontStyle.Bold), SoftSky, ContentAlignment.MiddleLeft, false, "", "ab_title"));
+        afterburnerCheck = new CheckBox { Left = 16, Top = 30, Width = 400, Height = 24, BackColor = Color.Transparent, ForeColor = Color.FromArgb(224, 233, 247), Font = new Font("Segoe UI", 8.2f, FontStyle.Bold) };
+        afterburnerStatus = MakeLabel(16, 53, 400, 18, new Font("Segoe UI", 7.4f), SoftMint, ContentAlignment.MiddleLeft, true, "");
+        var abQuietLabel = MakeLabel(12, 81, 92, 20, new Font("Segoe UI", 7.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleCenter, false, "", "ab_quiet");
+        var abBalanceLabel = MakeLabel(114, 81, 92, 20, new Font("Segoe UI", 7.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleCenter, false, "", "ab_balance");
+        var abAutoLabel = MakeLabel(216, 81, 92, 20, new Font("Segoe UI", 7.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleCenter, false, "", "ab_auto");
+        var abTurboLabel = MakeLabel(318, 81, 92, 20, new Font("Segoe UI", 7.4f, FontStyle.Bold), Color.FromArgb(205, 217, 236), ContentAlignment.MiddleCenter, false, "", "ab_turbo");
+        afterburnerQuietProfile = ProfileBadge(16, afterburnerQuiet);
+        afterburnerBalanceProfile = ProfileBadge(118, afterburnerBalance);
+        afterburnerAutoProfile = ProfileBadge(220, afterburnerAuto);
+        afterburnerTurboProfile = ProfileBadge(322, afterburnerTurbo);
+        afterburnerCheck.CheckedChanged += delegate { if (afterburnerExe.Length > 0) afterburnerEnabled = afterburnerCheck.Checked; SaveRegistryConfig(); UpdateAfterburnerControls(); };
+        afterburnerQuietProfile.ValueChanged += delegate { afterburnerQuiet = (int)afterburnerQuietProfile.Value; SaveRegistryConfig(); };
+        afterburnerBalanceProfile.ValueChanged += delegate { afterburnerBalance = (int)afterburnerBalanceProfile.Value; SaveRegistryConfig(); };
+        afterburnerAutoProfile.ValueChanged += delegate { afterburnerAuto = (int)afterburnerAutoProfile.Value; SaveRegistryConfig(); };
+        afterburnerTurboProfile.ValueChanged += delegate { afterburnerTurbo = (int)afterburnerTurboProfile.Value; SaveRegistryConfig(); };
+        afterburnerCard.Controls.AddRange(new Control[] { afterburnerCheck, afterburnerStatus, abQuietLabel, afterburnerQuietProfile, abBalanceLabel, afterburnerBalanceProfile, abAutoLabel, afterburnerAutoProfile, abTurboLabel, afterburnerTurboProfile });
+        hwHeight = 334;
+        UpdateAfterburnerControls();
+    }
+
+    InlineNumericBadge ProfileBadge(int left, int value)
+    {
+        var badge = new InlineNumericBadge { Left = left, Top = 103, Width = 84, Height = 26, Minimum = 1, Maximum = 5, Step = 1, Value = value, Font = new Font("Segoe UI", 9f, FontStyle.Bold) };
+        badge.SetPalette(BgCtrl, SoftSky);
+        return badge;
+    }
+
+    static string FindAfterburnerExe()
+    {
+        string[] roots = { Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles) };
+        foreach (string root in roots)
+        {
+            if (string.IsNullOrEmpty(root)) continue;
+            string candidate = Path.Combine(root, "MSI Afterburner", "MSIAfterburner.exe");
+            if (File.Exists(candidate)) return candidate;
+        }
+        return "";
+    }
+
+    bool IsAfterburnerRunning()
+    {
+        try { return Process.GetProcessesByName("MSIAfterburner").Length > 0; } catch { return false; }
+    }
+
+    void UpdateAfterburnerControls()
+    {
+        if (afterburnerCheck == null) return;
+        afterburnerCheck.Text = T("ab_enabled");
+        afterburnerCheck.Checked = afterburnerEnabled;
+        afterburnerCheck.Enabled = afterburnerExe.Length > 0;
+        bool profileEnabled = afterburnerEnabled && afterburnerExe.Length > 0;
+        afterburnerQuietProfile.Enabled = afterburnerBalanceProfile.Enabled = afterburnerAutoProfile.Enabled = afterburnerTurboProfile.Enabled = profileEnabled;
+        afterburnerStatus.Text = afterburnerExe.Length > 0 ? T("ab_found") : T("ab_not_found");
+        afterburnerStatus.ForeColor = afterburnerExe.Length > 0 ? SoftMint : SoftCoral;
+    }
+
+    void ApplyAfterburnerProfile(string selectedMode)
+    {
+        if (!afterburnerEnabled || afterburnerExe.Length == 0) return;
+        int profile = selectedMode == "quiet" ? afterburnerQuiet : (selectedMode == "balance" ? afterburnerBalance : (selectedMode == "auto" ? afterburnerAuto : afterburnerTurbo));
+        try { Process.Start(new ProcessStartInfo(afterburnerExe, "-Profile" + profile) { UseShellExecute = false, CreateNoWindow = true }); }
+        catch { }
+    }
+
+    RoundedButton HwButton(int left, int top, int width, int height, string key)
+    {
+        return new RoundedButton { Left = left, Top = top, Width = width, Height = height, Radius = 11, BaseColor = BgCtrl, BorderColor = BorderSoft, ForeColor = Color.FromArgb(224, 233, 247), Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Text = T(key), Tag = key };
+    }
+
+    bool HasMethod(ManagementObject obj, string method)
+    {
+        if (obj == null) return false;
+        try { obj.GetMethodParameters(method); return true; } catch { return false; }
+    }
+
+    void UpdateHardwareControls()
+    {
+        if (hwPanel == null) return;
+        bool gpuAvailable = !gpuControlHidden && HasMethod(setObj, "SetPEG2orSG2") && HasMethod(getObj, "GetPEG2orSG2");
+        bool chargeAvailable = !chargeControlHidden && HasMethod(setObj, "SetChargePolicy") && HasMethod(setObj, "SetChargeStop") && HasMethod(getObj, "GetChargePolicy") && HasMethod(getObj, "GetChargeStop");
+        int gpu = gpuAvailable ? Read("GetPEG2orSG2") : -1;
+        gpuAvailable = gpuAvailable && (gpu == 0 || gpu == 1);
+        gpuDeviceCard.Visible = gpuAvailable;
+        if (!gpuAvailable) gpuControlHidden = true;
+        gpuHybridBtn.Enabled = gpuDiscreteBtn.Enabled = gpuAvailable;
+        gpuHybridBtn.Text = T("gpu_hybrid"); gpuDiscreteBtn.Text = T("gpu_discrete");
+        SelectHwButton(gpuHybridBtn, gpu == 0); SelectHwButton(gpuDiscreteBtn, gpu == 1);
+
+        int policy = chargeAvailable ? Read("GetChargePolicy") : -1;
+        int limit = policy == 0 ? 100 : (policy == 1 ? Read("GetChargeStop") : -1);
+        chargeAvailable = chargeAvailable && (limit == 60 || limit == 80 || limit == 100);
+        chargeDeviceCard.Visible = chargeAvailable;
+        if (!chargeAvailable) chargeControlHidden = true;
+        charge60Btn.Enabled = charge80Btn.Enabled = charge100Btn.Enabled = chargeAvailable;
+        hwChargeStatus.Text = T("hw_ready") + ": " + limit + "%";
+        charge60Btn.Text = T("charge_60"); charge80Btn.Text = T("charge_80"); charge100Btn.Text = T("charge_100");
+        SelectHwButton(charge60Btn, limit == 60); SelectHwButton(charge80Btn, limit == 80); SelectHwButton(charge100Btn, limit == 100);
+    }
+
+    void SelectHwButton(RoundedButton button, bool selected)
+    {
+        button.BaseColor = selected ? DeepNavy : BgCtrl; button.ForeColor = selected ? SoftSky : Color.FromArgb(224, 233, 247); button.BorderColor = BorderSoft; button.Invalidate();
+    }
+
+    void SetGpuMode(int raw)
+    {
+        bool ok = Write("SetPEG2orSG2", raw) && Read("GetPEG2orSG2") == raw;
+        if (ok)
+        {
+            StoreHardwareValue("GpuMode", raw);
+            RoundedButton source = raw == 0 ? gpuHybridBtn : gpuDiscreteBtn;
+            toolTip.Show(T(raw == 0 ? "gpu_hybrid_desc" : "gpu_discrete_desc") + " " + T("gpu_reboot"), source, 4000);
+        }
+        else gpuControlHidden = true;
+        UpdateHardwareControls();
+    }
+
+    void SetChargeLimit(int limit)
+    {
+        bool ok = limit == 100 ? Write("SetChargePolicy", 0) : Write("SetChargeStop", limit) && Write("SetChargePolicy", 1);
+        ok = ok && Read("GetChargePolicy") == (limit == 100 ? 0 : 1) && (limit == 100 || Read("GetChargeStop") == limit);
+        if (ok) { StoreHardwareValue("ChargeLimit", limit); hwChargeStatus.Text = T("hw_ready") + ": " + limit + "%"; }
+        else chargeControlHidden = true;
+        UpdateHardwareControls();
+    }
+
+    void StoreHardwareValue(string name, int value)
+    {
+        try { using (var k = Registry.CurrentUser.CreateSubKey(AppRegKey)) if (k != null) k.SetValue(name, value); }
+        catch { }
     }
 
     Label SysTitle(Control p, int top, string key)
@@ -766,9 +1470,11 @@ class FanSwitch : Form
         return l;
     }
 
-    void SysVal(Control p, int top, string text, Color col)
+    Label SysVal(Control p, int top, string text, Color col)
     {
-        p.Controls.Add(MakeLabel(18, top, 396, 19, new Font("Segoe UI", 8.8f, FontStyle.Bold), col, ContentAlignment.MiddleLeft, true, text));
+        var l = MakeLabel(18, top, 396, 19, new Font("Segoe UI", 8.8f, FontStyle.Bold), col, ContentAlignment.MiddleLeft, true, text);
+        p.Controls.Add(l);
+        return l;
     }
 
     void PopulateDisplayModes()
@@ -834,9 +1540,14 @@ class FanSwitch : Form
 
     void ApplyLanguage()
     {
-        Text = titleLabel.Text = T("title");
+        Text = laptopModelInfo;
+        titleLabel.Text = T("title");
         langBtn.Text = lang == "ru" ? "ENG" : "РУС";
-        tabFansBtn.Text = T("tab_fans"); tabPowerBtn.Text = T("tab_power"); tabSysBtn.Text = T("tab_sys");
+        trayOpenItem.Text = lang == "ru" ? "\u041E\u0442\u043A\u0440\u044B\u0442\u044C" : "Open";
+        trayExitItem.Text = lang == "ru" ? "\u0412\u044B\u0445\u043E\u0434" : "Exit";
+        trayIcon.Text = TrayCaption();
+        tabFansBtn.Text = T("tab_fans"); tabPowerBtn.Text = T("tab_power"); tabSysBtn.Text = T("tab_sys"); tabHwBtn.Text = T("tab_hw"); tabKeyboardBtn.Text = T("tab_keyboard");
+        toolTip.SetToolTip(gpuHybridBtn, T("gpu_hybrid_desc")); toolTip.SetToolTip(gpuDiscreteBtn, T("gpu_discrete_desc"));
         quietBtn.Text = T("quiet"); balanceBtn.Text = T("balance"); turboBtn.Text = T("turbo"); autoBtn.Text = T("auto");
 
         string u = lang == "ru" ? " МГц" : " MHz";
@@ -861,13 +1572,22 @@ class FanSwitch : Form
 
         foreach (Control c in sysPanel.Controls)
             if (c.Tag is Label[]) foreach (Label lbl in (Label[])c.Tag) if (lbl.Tag is string) lbl.Text = T((string)lbl.Tag);
+        foreach (Control card in hwPanel.Controls)
+            foreach (Control child in card.Controls)
+                if (child.Tag is string && I18n[lang].ContainsKey((string)child.Tag)) child.Text = T((string)child.Tag);
+        foreach (Control child in keyboardPanel.Controls[0].Controls)
+            if (child.Tag is string && I18n[lang].ContainsKey((string)child.Tag)) child.Text = T((string)child.Tag);
+        keyboardCustomBtn.Text = T("keyboard_custom"); keyboardOffBtn.Text = T("keyboard_off"); keyboardFirmwareBtn.Text = T("keyboard_firmware");
+        UpdateKeyboardControls(); UpdateAfterburnerControls();
 
         dispResTitle.Text = T("disp_res"); dispHzTitle.Text = T("disp_hz");
         UpdateStartupBtn();
-        lightBtn.Text = T("light_btn"); toolTip.SetToolTip(lightBtn, T("tip_light"));
+        if (batteryInfoLabel != null) batteryInfoLabel.Text = FormatBatteryInfo();
+        themeBtn.Text = T("theme_btn") + ": " + ThemeName();
         RefreshPowerStatusText();
         RefreshSysStatusText();
         UpdateButtons();
+        UpdateHardwareControls();
     }
 
     bool RunPowerCfg(string args)
@@ -977,6 +1697,101 @@ class FanSwitch : Form
         return null;
     }
 
+    static bool WmiClassHasMethods(string className, string[] methods)
+    {
+        try
+        {
+            var scope = new ManagementScope(@"\\.\root\wmi");
+            scope.Connect();
+            using (var cls = new ManagementClass(scope, new ManagementPath(className), null))
+            {
+                cls.Get();
+                foreach (string method in methods)
+                    if (!cls.Methods.Cast<MethodData>().Any(delegate(MethodData m) { return string.Equals(m.Name, method, StringComparison.OrdinalIgnoreCase); })) return false;
+                return true;
+            }
+        }
+        catch { return false; }
+    }
+
+    static bool IsSupportedGigabyteA16()
+    {
+        try
+        {
+            using (var search = new ManagementObjectSearcher("SELECT Manufacturer, Model FROM Win32_ComputerSystem"))
+                foreach (ManagementObject item in search.Get())
+                {
+                    string manufacturer = Convert.ToString(item["Manufacturer"] ?? "");
+                    string model = Convert.ToString(item["Model"] ?? "");
+                    return manufacturer.IndexOf("Gigabyte", StringComparison.OrdinalIgnoreCase) >= 0 && model.IndexOf("A16", StringComparison.OrdinalIgnoreCase) >= 0;
+                }
+        }
+        catch { }
+        return false;
+    }
+
+    static bool CompileEmbeddedMof(string resourceName, string fileName)
+    {
+        string folder = Path.Combine(Path.GetTempPath(), "GigabyteA16Tuner-" + Guid.NewGuid().ToString("N"));
+        string path = Path.Combine(folder, fileName);
+        try
+        {
+            Directory.CreateDirectory(folder);
+            using (Stream input = Assembly.GetExecutingAssembly().GetManifestResourceStream(resourceName))
+            {
+                if (input == null) return false;
+                using (var output = new MemoryStream())
+                {
+                    input.CopyTo(output);
+                    File.WriteAllBytes(path, output.ToArray());
+                }
+            }
+            string compiler = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.Windows), "System32", "wbem", "mofcomp.exe");
+            using (var process = Process.Start(new ProcessStartInfo(compiler, "\"" + path + "\"") { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden }))
+            {
+                if (process == null || !process.WaitForExit(20000))
+                {
+                    try { if (process != null) process.Kill(); } catch { }
+                    return false;
+                }
+                return process.ExitCode == 0;
+            }
+        }
+        catch { return false; }
+        finally
+        {
+            try { if (File.Exists(path)) File.Delete(path); } catch { }
+            try { if (Directory.Exists(folder)) Directory.Delete(folder, false); } catch { }
+        }
+    }
+
+    static void EnsureGigabyteWmiSchema()
+    {
+        if (!IsSupportedGigabyteA16()) return;
+
+        // Keep Gigabyte's existing, fuller getter schema untouched. The setter
+        // definition is a superset for the methods this app uses; install it
+        // only if required methods are absent.
+        string[] requiredSet = { "SetCurrentFanStep", "SetAutoFanStatus", "SetFixedFanSpeed", "SetGPUFanDuty", "SetStepFanStatus", "SetFixedFanStatus", "SetChargePolicy", "SetChargeStop", "SetPEG2orSG2" };
+        string[] requiredGet = { "getRpm1", "getRpm2", "getCpuTemp", "getGpuTemp1", "GetCPUFanDuty", "GetGPUFanDuty", "GetFixedFanStatus", "GetAutoFanStatus", "GetChargePolicy", "GetChargeStop", "GetPEG2orSG2" };
+
+        if (!WmiClassHasMethods("GB_WMIACPI_Set", requiredSet))
+            CompileEmbeddedMof("gb-wmiacpi-set.mof", "gb-wmiacpi-set.mof");
+        if (!WmiClassHasMethods("GB_WMIACPI_Get", requiredGet))
+        {
+            // Do not attempt to replace an existing but incomplete getter class;
+            // an OEM definition may contain methods unknown to this app.
+            bool getterExists = false;
+            try
+            {
+                var scope = new ManagementScope(@"\\.\root\wmi"); scope.Connect();
+                using (var cls = new ManagementClass(scope, new ManagementPath("GB_WMIACPI_Get"), null)) { cls.Get(); getterExists = true; }
+            }
+            catch { }
+            if (!getterExists) CompileEmbeddedMof("gb-wmiacpi-get.mof", "gb-wmiacpi-get.mof");
+        }
+    }
+
     int Read(string m) { try { return Convert.ToInt32(getObj.InvokeMethod(m, null, null)["Data"]); } catch { return -1; } }
 
     bool Write(string m, int val)
@@ -1031,6 +1846,7 @@ class FanSwitch : Form
         }
         if (!ok) { note = T("wmi_err"); return; }
         mode = m;
+        ApplyAfterburnerProfile(m);
     }
 
     void OnTimer()
@@ -1077,6 +1893,14 @@ class InlineNumericBadge : Control
         }
     }
     public string Suffix { get { return _suf; } set { _suf = value ?? ""; Invalidate(); } }
+
+    public void SetPalette(Color baseColor, Color accentColor)
+    {
+        BaseColor = Color.FromArgb(baseColor.R, baseColor.G, baseColor.B);
+        AccentColor = accentColor;
+        if (tb != null) { tb.BackColor = Color.FromArgb(baseColor.R, baseColor.G, baseColor.B); tb.ForeColor = accentColor; }
+        Invalidate();
+    }
 
     public InlineNumericBadge()
     {
@@ -1239,10 +2063,341 @@ class RoundedPanel : Panel
         var sh = new Rectangle(2, 3, Math.Max(4, Width - 3), Math.Max(4, Height - 3));
         using (var sp = RoundedButton.RoundPath(sh, Radius)) using (var sb = new SolidBrush(Color.FromArgb(85, 2, 4, 9))) e.Graphics.FillPath(sb, sp);
         var r = new Rectangle(0, 0, Width - 2, Height - 2);
-        using (var p = RoundedButton.RoundPath(r, Radius)) using (var b = new SolidBrush(FillColor)) using (var pen = new Pen(BorderColor, 1f)) { e.Graphics.FillPath(b, p); e.Graphics.DrawPath(pen, p); }
+        Color top = Color.FromArgb(FillColor.A, Math.Min(255, FillColor.R + 8), Math.Min(255, FillColor.G + 10), Math.Min(255, FillColor.B + 14));
+        using (var p = RoundedButton.RoundPath(r, Radius))
+        using (var b = new LinearGradientBrush(r, top, FillColor, LinearGradientMode.Vertical))
+        using (var pen = new Pen(BorderColor, 1f))
+        {
+            e.Graphics.FillPath(b, p);
+            e.Graphics.DrawPath(pen, p);
+            using (var shine = new Pen(Color.FromArgb(34, 255, 255, 255), 1f)) e.Graphics.DrawLine(shine, Radius, 1, Math.Max(Radius, Width - Radius - 2), 1);
+        }
     }
 }
 
+class A16KeyboardLampArray
+{
+    // A16 keyboard HID interface: VID 0414, PID 8105, MI_04.
+    const string LampInterface = "vid_0414&pid_8105&mi_04";
+    const uint Present = 2, DeviceInterface = 16, ReadAccess = 0x80000000, WriteAccess = 0x40000000;
+    [StructLayout(LayoutKind.Sequential)] struct InterfaceData { public int Size; public Guid Guid; public uint Flags; public IntPtr Reserved; }
+    [DllImport("hid.dll")] static extern void HidD_GetHidGuid(out Guid g);
+    [DllImport("hid.dll", SetLastError = true)] static extern bool HidD_SetFeature(IntPtr h, byte[] b, int n);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern IntPtr SetupDiGetClassDevs(ref Guid g, IntPtr e, IntPtr w, uint flags);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiEnumDeviceInterfaces(IntPtr s, IntPtr d, ref Guid g, uint n, ref InterfaceData i);
+    [DllImport("setupapi.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern bool SetupDiGetDeviceInterfaceDetail(IntPtr s, ref InterfaceData i, IntPtr detail, uint size, out uint required, IntPtr d);
+    [DllImport("setupapi.dll", SetLastError = true)] static extern bool SetupDiDestroyDeviceInfoList(IntPtr s);
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true)] static extern IntPtr CreateFile(string path, uint access, uint share, IntPtr security, uint creation, uint flags, IntPtr template);
+    [DllImport("kernel32.dll", SetLastError = true)] static extern bool CloseHandle(IntPtr h);
+    static bool Bad(IntPtr h) { return h == IntPtr.Zero || h == new IntPtr(-1); }
+    static byte[] NewReport(byte id) { byte[] b = new byte[51]; b[0] = id; return b; }
+    static IntPtr Open()
+    {
+        Guid g; HidD_GetHidGuid(out g);
+        IntPtr set = SetupDiGetClassDevs(ref g, IntPtr.Zero, IntPtr.Zero, Present | DeviceInterface);
+        if (set == new IntPtr(-1)) return IntPtr.Zero;
+        try
+        {
+            for (uint n = 0; ; n++)
+            {
+                InterfaceData i = new InterfaceData(); i.Size = Marshal.SizeOf(typeof(InterfaceData));
+                if (!SetupDiEnumDeviceInterfaces(set, IntPtr.Zero, ref g, n, ref i)) break;
+                uint need; SetupDiGetDeviceInterfaceDetail(set, ref i, IntPtr.Zero, 0, out need, IntPtr.Zero);
+                if (need < 8) continue;
+                IntPtr detail = Marshal.AllocHGlobal((int)need);
+                try
+                {
+                    Marshal.WriteInt32(detail, IntPtr.Size == 8 ? 8 : 6);
+                    if (!SetupDiGetDeviceInterfaceDetail(set, ref i, detail, need, out need, IntPtr.Zero)) continue;
+                    string path = Marshal.PtrToStringUni(IntPtr.Add(detail, 4));
+                    if (path == null || path.IndexOf(LampInterface, StringComparison.OrdinalIgnoreCase) < 0) continue;
+                    IntPtr h = CreateFile(path, ReadAccess | WriteAccess, 3, IntPtr.Zero, 3, 0, IntPtr.Zero);
+                    if (!Bad(h)) return h;
+                }
+                finally { Marshal.FreeHGlobal(detail); }
+            }
+        }
+        finally { SetupDiDestroyDeviceInfoList(set); }
+        return IntPtr.Zero;
+    }
+    public static bool Available() { IntPtr h = Open(); if (Bad(h)) return false; CloseHandle(h); return true; }
+    public static void SetColor(Color color, int brightness) { KeyboardLampService.SetAndSave(color, brightness, false); }
+    public static void SetRainbow(Color color, int brightness) { KeyboardLampService.SetAndSave(color, brightness, true); }
+    public static void LoadAndApplySaved() { KeyboardLampService.LoadAndApply(); }
+    public static void ReapplySaved() { KeyboardLampService.ReapplySaved(); }
+    public static void WriteColorDirect(Color color, int brightness)
+    {
+        IntPtr h = Open(); if (Bad(h)) throw new InvalidOperationException("GIGABYTE keyboard HID interface was not found.");
+        try
+        {
+            byte[] control = NewReport(6); control[1] = 0;
+            if (!HidD_SetFeature(h, control, control.Length)) throw new InvalidOperationException("Could not control keyboard lighting.");
+            byte[] range = NewReport(5); range[1] = 1;
+            range[2] = 0; range[3] = 0; range[4] = 0; range[5] = 0;
+            range[6] = (byte)((color.R * Math.Max(0, Math.Min(100, brightness)) + 50) / 100); range[7] = (byte)((color.G * Math.Max(0, Math.Min(100, brightness)) + 50) / 100); range[8] = (byte)((color.B * Math.Max(0, Math.Min(100, brightness)) + 50) / 100); range[9] = 255;
+            if (!HidD_SetFeature(h, range, range.Length)) throw new InvalidOperationException("Keyboard rejected the lighting update.");
+        }
+        finally { CloseHandle(h); }
+    }
+    public static void FirmwareMode() { KeyboardLampService.RestoreFirmware(); }
+    public static void WriteFirmwareModeDirect()
+    {
+        IntPtr h = Open(); if (Bad(h)) throw new InvalidOperationException("GIGABYTE keyboard HID interface was not found.");
+        try { byte[] b = NewReport(6); b[1] = 1; if (!HidD_SetFeature(h, b, b.Length)) throw new InvalidOperationException("Could not restore keyboard firmware lighting mode."); }
+        finally { CloseHandle(h); }
+    }
+}
+
+class KeyboardLampService
+{
+    const string SettingsKey = @"SOFTWARE\GigabyteA16Tuner";
+    static readonly object Sync = new object();
+    static readonly AutoResetEvent Wake = new AutoResetEvent(false);
+    static Color savedColor = Color.White;
+    static int savedBrightness = 100;
+    static bool active, rainbow, pending, firmwarePending;
+    static long revision;
+    static int hue;
+
+    static KeyboardLampService()
+    {
+        Thread t = new Thread(WorkerLoop); t.IsBackground = true; t.Name = "A16 keyboard light"; t.Start();
+    }
+
+    public static void ReadSettings(out Color color, out int brightness, out bool effect, out bool enabled)
+    {
+        color = Color.White; brightness = 100; effect = false; enabled = false;
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.OpenSubKey(SettingsKey, false))
+            {
+                if (k == null) return;
+                object v = k.GetValue("KeyboardColor"); int argb;
+                if (v != null && int.TryParse(v.ToString(), out argb)) color = Color.FromArgb(argb);
+                v = k.GetValue("KeyboardBrightness"); int b;
+                if (v != null && int.TryParse(v.ToString(), out b)) brightness = Math.Max(0, Math.Min(100, b));
+                v = k.GetValue("KeyboardRainbow"); effect = v != null && Convert.ToInt32(v) != 0;
+                v = k.GetValue("KeyboardEnabled"); enabled = v != null && Convert.ToInt32(v) != 0;
+            }
+        }
+        catch { }
+    }
+
+    public static void Save(Color color, int brightness, bool effect, bool enabled)
+    {
+        try
+        {
+            using (RegistryKey k = Registry.CurrentUser.CreateSubKey(SettingsKey))
+            {
+                if (k == null) return;
+                k.SetValue("KeyboardColor", color.ToArgb());
+                k.SetValue("KeyboardBrightness", Math.Max(0, Math.Min(100, brightness)));
+                k.SetValue("KeyboardRainbow", effect ? 1 : 0);
+                k.SetValue("KeyboardEnabled", enabled ? 1 : 0);
+            }
+        }
+        catch { }
+    }
+
+    public static void SetAndSave(Color color, int brightness, bool effect)
+    {
+        Save(color, brightness, effect, true);
+        lock (Sync)
+        {
+            savedColor = color; savedBrightness = Math.Max(0, Math.Min(100, brightness)); rainbow = effect;
+            active = true; pending = true; revision++;
+        }
+        Wake.Set();
+    }
+
+    public static void RestoreFirmware()
+    {
+        lock (Sync) { active = false; rainbow = false; pending = false; firmwarePending = true; revision++; }
+        Wake.Set();
+    }
+
+    public static void LoadAndApply()
+    {
+        Color c; int b; bool r, enabled; ReadSettings(out c, out b, out r, out enabled);
+        if (enabled) Set(c, b, r);
+    }
+
+    public static void ReapplySaved() { LoadAndApply(); }
+
+    static void Set(Color color, int brightness, bool effect)
+    {
+        lock (Sync)
+        {
+            savedColor = color; savedBrightness = brightness; rainbow = effect;
+            active = true; pending = true; revision++;
+        }
+        Wake.Set();
+    }
+
+    static void WorkerLoop()
+    {
+        DateTime lastWrite = DateTime.MinValue;
+        int retryMs = 1000;
+        while (true)
+        {
+            bool doRainbow, doWrite, doFirmware; Color c; int b; long captured;
+            lock (Sync)
+            {
+                doFirmware = firmwarePending;
+                doRainbow = active && rainbow && savedBrightness > 0;
+                doWrite = active && (pending || doRainbow || DateTime.UtcNow - lastWrite >= TimeSpan.FromMinutes(5));
+                c = savedColor; b = savedBrightness; captured = revision;
+            }
+            if (doFirmware)
+            {
+                try { A16KeyboardLampArray.WriteFirmwareModeDirect(); lock (Sync) if (captured == revision) firmwarePending = false; }
+                catch { Wake.WaitOne(retryMs); retryMs = Math.Min(15000, retryMs * 2); }
+                continue;
+            }
+            if (!doWrite)
+            {
+                Wake.WaitOne(active ? 300000 : Timeout.Infinite);
+                continue;
+            }
+            if (doRainbow) { hue = (hue + 2) % 360; c = HueColor(hue); }
+            try
+            {
+                A16KeyboardLampArray.WriteColorDirect(c, b);
+                lastWrite = DateTime.UtcNow; retryMs = 1000;
+                lock (Sync) if (captured == revision) pending = false;
+                if (doRainbow) Wake.WaitOne(40);
+            }
+            catch
+            {
+                Wake.WaitOne(retryMs);
+                retryMs = Math.Min(15000, retryMs * 2);
+            }
+        }
+    }
+
+    static Color HueColor(int degrees)
+    {
+        double h = degrees / 60.0, x = 1.0 - Math.Abs(h % 2 - 1.0);
+        if (h < 1) return Color.FromArgb(255, 255, (int)(x * 255), 0);
+        if (h < 2) return Color.FromArgb(255, (int)(x * 255), 255, 0);
+        if (h < 3) return Color.FromArgb(255, 0, 255, (int)(x * 255));
+        if (h < 4) return Color.FromArgb(255, 0, (int)(x * 255), 255);
+        if (h < 5) return Color.FromArgb(255, (int)(x * 255), 0, 255);
+        return Color.FromArgb(255, 255, 0, (int)(x * 255));
+    }
+}
+class KeyboardPreview : Control
+{
+    public Color Glow = Color.DeepSkyBlue;
+    public KeyboardPreview() { SetStyle(ControlStyles.AllPaintingInWmPaint | ControlStyles.UserPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.SupportsTransparentBackColor, true); BackColor = Color.Transparent; }
+    protected override void OnPaint(PaintEventArgs e)
+    {
+        base.OnPaint(e); e.Graphics.SmoothingMode = SmoothingMode.AntiAlias;
+        Rectangle shell = new Rectangle(12, 14, Width - 24, Height - 28);
+        using (GraphicsPath path = RoundedButton.RoundPath(shell, 16))
+        using (LinearGradientBrush bg = new LinearGradientBrush(shell, Color.FromArgb(52, 48, 52), Color.FromArgb(12, 12, 14), LinearGradientMode.Vertical)) e.Graphics.FillPath(bg, path);
+        using (GraphicsPath path = RoundedButton.RoundPath(shell, 16)) using (Pen glow = new Pen(Color.FromArgb(135, Glow), 2f)) e.Graphics.DrawPath(glow, path);
+        int rows = 5, gap = 5, keyH = Math.Max(15, (shell.Height - 54 - gap * (rows - 1)) / rows);
+        int y = shell.Top + 16;
+        for (int row = 0; row < rows; row++)
+        {
+            int count = row == 0 ? 14 : (row == 4 ? 8 : 13);
+            int keyW = (shell.Width - 38 - gap * (count - 1)) / count;
+            int x = shell.Left + 18;
+            for (int k = 0; k < count; k++)
+            {
+                int w = keyW;
+                if (row == 0 && k == count - 1) w = keyW * 2;
+                if (row > 0 && k == 0) w = (int)(keyW * 1.35);
+                if (row == 4 && k == 3) w = keyW * 4;
+                Rectangle key = new Rectangle(x, y, w, keyH);
+                using (GraphicsPath kp = RoundedButton.RoundPath(key, 4))
+                using (SolidBrush kb = new SolidBrush(Color.FromArgb(248, 28, 29, 33)))
+                using (Pen border = new Pen(Color.FromArgb(175, 206, 211, 220), 1f)) { e.Graphics.FillPath(kb, kp); e.Graphics.DrawPath(border, kp); }
+                x += w + gap;
+            }
+            y += keyH + gap;
+        }
+    }
+}
+
+class KeyboardLightingDialog : Form
+{
+    readonly bool russian;
+    readonly Color[] swatches = { Color.White, Color.Red, Color.FromArgb(255, 128, 0), Color.Lime, Color.Cyan, Color.FromArgb(0, 96, 255), Color.FromArgb(160, 32, 240), Color.FromArgb(255, 0, 170) };
+    Color chosen = Color.White;
+    TrackBar brightness;
+    Label status, percent;
+    KeyboardPreview preview;
+    CheckBox rainbowBox;
+    bool rainbow;
+    string S(string ru, string en) { return russian ? ru : en; }
+
+    public KeyboardLightingDialog(bool ru)
+    {
+        russian = ru;
+        int savedBrightness; bool savedRainbow, savedEnabled;
+        KeyboardLampService.ReadSettings(out chosen, out savedBrightness, out savedRainbow, out savedEnabled);
+        if (!savedEnabled && chosen.IsEmpty) chosen = Color.White;
+        savedBrightness = Math.Max(0, Math.Min(100, savedBrightness));
+        rainbow = savedEnabled && savedRainbow;
+
+        Text = S("\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u044B", "Keyboard lighting");
+        FormBorderStyle = FormBorderStyle.FixedDialog; StartPosition = FormStartPosition.CenterParent;
+        MaximizeBox = false; MinimizeBox = false; ShowInTaskbar = false; ClientSize = new Size(720, 470);
+        BackColor = Color.FromArgb(20, 20, 22); ForeColor = Color.White; Font = new Font("Segoe UI", 9f);
+        var left = new Panel { Left = 14, Top = 14, Width = 400, Height = 305, BackColor = Color.FromArgb(28, 28, 30) };
+        preview = new KeyboardPreview { Left = 14, Top = 20, Width = 372, Height = 245, Glow = chosen }; left.Controls.Add(preview);
+        left.Controls.Add(MakeLabel(S("\u041E\u0434\u0438\u043D \u0446\u0432\u0435\u0442 \u0434\u043B\u044F \u0432\u0441\u0435\u0439 \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u044B", "One color applies to the whole keyboard"), 16, 270, 370, 22, false)); Controls.Add(left);
+        var right = new Panel { Left = 428, Top = 14, Width = 278, Height = 305, BackColor = Color.FromArgb(28, 28, 30) };
+        right.Controls.Add(MakeLabel(S("\u0426\u0432\u0435\u0442\u0430", "Colours"), 18, 18, 240, 24, true));
+        for (int i = 0; i < swatches.Length; i++)
+        {
+            int n = i; var b = new Button { Left = 18 + (i % 6) * 40, Top = 56 + (i / 6) * 42, Width = 32, Height = 32, BackColor = swatches[i], FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand };
+            b.FlatAppearance.BorderColor = Color.FromArgb(90, 100, 110); b.Click += delegate { rainbowBox.Checked = false; SetChosen(swatches[n]); ApplyQuietly(); }; right.Controls.Add(b);
+        }
+        var custom = MakeButton(S("\u0414\u0440\u0443\u0433\u043E\u0439 \u0446\u0432\u0435\u0442...", "Custom color..."), 18, 146, 242, 32, Color.FromArgb(45, 45, 48)); custom.Click += ChooseColor; right.Controls.Add(custom);
+        right.Controls.Add(MakeLabel(S("\u042F\u0440\u043A\u043E\u0441\u0442\u044C", "Brightness"), 18, 193, 145, 22, true));
+        percent = MakeLabel(savedBrightness + "%", 206, 193, 54, 22, true); percent.TextAlign = ContentAlignment.MiddleRight; right.Controls.Add(percent);
+        brightness = new TrackBar { Left = 12, Top = 214, Width = 252, Height = 38, Minimum = 0, Maximum = 100, Value = savedBrightness, TickFrequency = 25, BackColor = right.BackColor };
+        brightness.ValueChanged += delegate { percent.Text = brightness.Value + "%"; preview.Invalidate(); ApplyQuietly(); }; right.Controls.Add(brightness);
+        rainbowBox = new CheckBox { Text = S("\u0420\u0430\u0434\u0443\u0436\u043D\u044B\u0439 \u044D\u0444\u0444\u0435\u043A\u0442", "Rainbow effect"), Left = 18, Top = 257, Width = 242, Height = 25, ForeColor = Color.White, BackColor = Color.Transparent, Checked = rainbow };
+        rainbowBox.CheckedChanged += delegate { rainbow = rainbowBox.Checked; ApplyQuietly(); }; right.Controls.Add(rainbowBox); Controls.Add(right);
+        var lower = new Panel { Left = 14, Top = 333, Width = 692, Height = 120, BackColor = Color.FromArgb(28, 28, 30) };
+        lower.Controls.Add(MakeLabel(S("\u041F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u044B", "Keyboard backlight"), 18, 14, 640, 22, true));
+        status = MakeLabel("", 18, 44, 640, 24, false); lower.Controls.Add(status);
+        var off = MakeButton(S("\u0412\u044B\u043A\u043B\u044E\u0447\u0438\u0442\u044C \u043F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0443", "Turn lights off"), 18, 78, 185, 30, Color.FromArgb(47, 47, 50));
+        off.Click += delegate { rainbowBox.Checked = false; brightness.Value = 0; ApplyQuietly(); }; lower.Controls.Add(off);
+        var fw = MakeButton(S("\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C (Fn+Space)", "Firmware mode (Fn+Space)"), 215, 78, 250, 30, Color.FromArgb(47, 47, 50)); fw.Click += RestoreFirmware; lower.Controls.Add(fw);
+        var close = MakeButton(S("\u0417\u0430\u043A\u0440\u044B\u0442\u044C", "Close"), 477, 78, 195, 30, Color.FromArgb(37, 61, 110)); close.Click += delegate { Close(); }; lower.Controls.Add(close); Controls.Add(lower);
+        bool available = false; try { available = A16KeyboardLampArray.Available(); } catch { }
+        status.Text = available ? S("LampArray \u043D\u0430\u0439\u0434\u0435\u043D \u2022 \u043F\u043E\u0434\u0441\u0432\u0435\u0442\u043A\u0430 \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F \u043A \u0432\u0441\u0435\u0439 \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0435", "LampArray detected • color applies to the whole keyboard") : S("HID LampArray \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D. \u041F\u0440\u043E\u0432\u0435\u0440\u044C \u043A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0443.", "HID LampArray not found. Check the keyboard device.");
+        status.ForeColor = available ? Color.FromArgb(120, 220, 180) : Color.FromArgb(238, 170, 115);
+        foreach (Control c in Controls) c.Anchor = AnchorStyles.Top | AnchorStyles.Left;
+    }
+
+    Label MakeLabel(string text, int x, int y, int w, int h, bool bold) { return new Label { Text = text, Left = x, Top = y, Width = w, Height = h, ForeColor = Color.FromArgb(236, 239, 245), BackColor = Color.Transparent, Font = new Font("Segoe UI", 9f, bold ? FontStyle.Bold : FontStyle.Regular) }; }
+    Button MakeButton(string text, int x, int y, int w, int h, Color fill) { var b = new Button { Text = text, Left = x, Top = y, Width = w, Height = h, BackColor = fill, ForeColor = Color.White, FlatStyle = FlatStyle.Flat, Cursor = Cursors.Hand }; b.FlatAppearance.BorderColor = Color.FromArgb(55, 60, 68); return b; }
+    void SetChosen(Color c) { chosen = c; preview.Glow = c; preview.Invalidate(); }
+    void ChooseColor(object sender, EventArgs e) { using (ColorDialog d = new ColorDialog { Color = chosen, FullOpen = true }) if (d.ShowDialog(this) == DialogResult.OK) { rainbowBox.Checked = false; SetChosen(d.Color); ApplyQuietly(); } }
+    void ApplyQuietly()
+    {
+        try
+        {
+            A16KeyboardLampArray.SetColor(chosen, brightness.Value);
+            if (rainbow) A16KeyboardLampArray.SetRainbow(chosen, brightness.Value);
+            status.ForeColor = Color.FromArgb(120, 220, 180);
+            status.Text = S("\u0421\u043E\u0445\u0440\u0430\u043D\u0435\u043D\u043E \u0432 \u0440\u0435\u0435\u0441\u0442\u0440\u0435, \u043F\u0440\u0438\u043C\u0435\u043D\u044F\u0435\u0442\u0441\u044F", "Saved to registry, applying");
+        }
+        catch (Exception ex) { status.ForeColor = Color.FromArgb(238, 170, 115); status.Text = ex.Message; }
+    }
+    void RestoreFirmware(object sender, EventArgs e)
+    {
+        KeyboardLampService.Save(chosen, brightness.Value, false, false);
+        try { A16KeyboardLampArray.FirmwareMode(); status.ForeColor = Color.FromArgb(120, 220, 180); status.Text = S("\u0412\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u044B\u0439 \u0440\u0435\u0436\u0438\u043C \u0432\u043A\u043B\u044E\u0447\u0451\u043D \u2022 Fn+Space", "Firmware mode restored • Fn+Space"); }
+        catch (Exception ex) { status.ForeColor = Color.FromArgb(238, 170, 115); status.Text = ex.Message; }
+    }
+}
 class RoundedButton : Control
 {
     public int Radius = 10;
@@ -1285,13 +2440,32 @@ class RoundedButton : Control
         }
 
         Color fill = !Enabled ? Adj(BaseColor, -8) : (press && BaseColor.A > 0 ? Adj(BaseColor, -10) : (hov ? (BaseColor.A == 0 ? Color.FromArgb(20, 128, 209, 242) : Adj(BaseColor, 10)) : BaseColor));
+        Color drawFore = !Enabled ? Color.Gray : (BaseColor.A > 80 ? FanSwitch.ContrastText(fill) : ForeColor);
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
         using (var p = RoundPath(r, Radius))
         {
-            if (fill.A > 0) using (var b = new SolidBrush(fill)) e.Graphics.FillPath(b, p);
+            if (fill.A > 0)
+            {
+                Color top = Adj(fill, 6);
+                using (var b = new LinearGradientBrush(r, top, fill, LinearGradientMode.Vertical)) e.Graphics.FillPath(b, p);
+            }
             if (BorderColor.A > 0) using (var pen = new Pen(BorderColor, 1f)) e.Graphics.DrawPath(pen, p);
         }
-        if (IconImage != null) e.Graphics.DrawImage(IconImage, (Width - IconImage.Width) / 2, (Height - IconImage.Height) / 2, IconImage.Width, IconImage.Height);
-        else if (!string.IsNullOrEmpty(Text)) TextRenderer.DrawText(e.Graphics, Text, Font, r, Enabled ? ForeColor : Color.Gray, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        if (IconImage != null && !string.IsNullOrEmpty(Text))
+        {
+            int iconSize = Math.Min(28, Height - 18);
+            Size textSize = TextRenderer.MeasureText(Text, Font, new Size(Width, Height), TextFormatFlags.NoPadding | TextFormatFlags.NoPrefix);
+            int gap = 8, total = iconSize + gap + textSize.Width;
+            int left = Math.Max(8, (Width - total) / 2);
+            e.Graphics.DrawImage(IconImage, left, (Height - iconSize) / 2, iconSize, iconSize);
+            TextRenderer.DrawText(e.Graphics, Text, Font, new Rectangle(left + iconSize + gap, 0, Math.Max(10, Width - left - iconSize - gap - 8), Height), drawFore, TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix);
+        }
+        else if (IconImage != null) e.Graphics.DrawImage(IconImage, (Width - IconImage.Width) / 2, (Height - IconImage.Height) / 2, IconImage.Width, IconImage.Height);
+        else if (!string.IsNullOrEmpty(Text)) TextRenderer.DrawText(e.Graphics, Text, Font, r, drawFore, TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.NoPrefix | TextFormatFlags.NoPadding);
+    }
+
+    protected override void Dispose(bool disposing)
+    {
+        base.Dispose(disposing);
     }
 }

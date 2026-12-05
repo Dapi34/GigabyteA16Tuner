@@ -1,0 +1,1 @@
+Unofficial Windows control utility for Gigabyte Gaming A16: fan modes, CPU power, GPU mode, battery limit, and keyboard lighting.

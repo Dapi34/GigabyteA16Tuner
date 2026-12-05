@@ -1,0 +1,4 @@
+# Build outputs
+*.pdb
+bin/
+obj/
