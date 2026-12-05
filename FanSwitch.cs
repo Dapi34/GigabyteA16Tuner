@@ -1419,13 +1419,17 @@ class FanSwitch : Form
         gpuHybridBtn.Text = T("gpu_hybrid"); gpuDiscreteBtn.Text = T("gpu_discrete");
         SelectHwButton(gpuHybridBtn, gpu == 0); SelectHwButton(gpuDiscreteBtn, gpu == 1);
 
-        int policy = chargeAvailable ? Read("GetChargePolicy") : -1;
-        int limit = policy == 0 ? 100 : (policy == 1 ? Read("GetChargeStop") : -1);
-        chargeAvailable = chargeAvailable && (limit == 60 || limit == 80 || limit == 100);
-        chargeDeviceCard.Visible = chargeAvailable;
-        if (!chargeAvailable) chargeControlHidden = true;
-        charge60Btn.Enabled = charge80Btn.Enabled = charge100Btn.Enabled = chargeAvailable;
-        hwChargeStatus.Text = T("hw_ready") + ": " + limit + "%";
+        bool chargeMethodsAvailable = chargeAvailable;
+        int policy = chargeMethodsAvailable ? Read("GetChargePolicy") : -1;
+        int rawLimit = chargeMethodsAvailable ? Read("GetChargeStop") : -1;
+        // Policy 0 is the firmware's standard/unrestricted behavior. Policy 1
+        // uses the stop threshold, including an explicit 100% threshold.
+        int limit = policy == 0 ? 100 : (policy == 1 ? rawLimit : -1);
+        bool recognizedLimit = policy == 0 || (policy == 1 && (rawLimit == 60 || rawLimit == 80 || rawLimit == 100));
+        chargeDeviceCard.Visible = chargeMethodsAvailable;
+        if (!chargeMethodsAvailable) chargeControlHidden = true;
+        charge60Btn.Enabled = charge80Btn.Enabled = charge100Btn.Enabled = chargeMethodsAvailable;
+        hwChargeStatus.Text = recognizedLimit ? T("hw_ready") + ": " + limit + "%" : T("hw_error");
         charge60Btn.Text = T("charge_60"); charge80Btn.Text = T("charge_80"); charge100Btn.Text = T("charge_100");
         SelectHwButton(charge60Btn, limit == 60); SelectHwButton(charge80Btn, limit == 80); SelectHwButton(charge100Btn, limit == 100);
     }
@@ -1450,10 +1454,19 @@ class FanSwitch : Form
 
     void SetChargeLimit(int limit)
     {
-        bool ok = limit == 100 ? Write("SetChargePolicy", 0) : Write("SetChargeStop", limit) && Write("SetChargePolicy", 1);
-        ok = ok && Read("GetChargePolicy") == (limit == 100 ? 0 : 1) && (limit == 100 || Read("GetChargeStop") == limit);
+        // On this A16 firmware the working sequence is the same for every
+        // threshold: write the percentage, then enable the charge-stop policy.
+        bool ok = Write("SetChargeStop", limit) && Write("SetChargePolicy", 1);
+        int actualPolicy = Read("GetChargePolicy");
+        int actualStop = Read("GetChargeStop");
+        ok = ok && actualPolicy == 1 && actualStop == limit;
         if (ok) { StoreHardwareValue("ChargeLimit", limit); hwChargeStatus.Text = T("hw_ready") + ": " + limit + "%"; }
-        else chargeControlHidden = true;
+        else
+        {
+            // Keep the controls visible so a failed write can be retried and
+            // diagnosed instead of making the feature disappear.
+            hwChargeStatus.Text = T("hw_error");
+        }
         UpdateHardwareControls();
     }
 
@@ -1809,8 +1822,16 @@ class FanSwitch : Form
                 case CimType.SInt16: p["Data"] = (short)val; break;
                 default: p["Data"] = val; break;
             }
-            setObj.InvokeMethod(m, p, null);
-            return true;
+            using (var result = setObj.InvokeMethod(m, p, null))
+            {
+                if (result == null) return false;
+                // ACPI WMI methods report success as ReturnValue == 0.
+                // Some firmware providers omit ReturnValue; in that case verify
+                // the setting through its getter in the caller.
+                if (result.Properties["ReturnValue"] != null && result["ReturnValue"] != null)
+                    return Convert.ToInt32(result["ReturnValue"]) == 0;
+                return true;
+            }
         }
         catch { return false; }
     }
