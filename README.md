@@ -27,11 +27,13 @@ The app registers missing `GB_WMIACPI` WMI schemas on startup. This adds method 
 
 ### Run or build
 
-Run `GigabyteA16Tuner.exe` and approve the Windows administrator prompt. To build from source, install the .NET SDK, keep the `.mof` files and image assets beside `build.bat`, then run:
+Run the single-file portable `GigabyteA16Tuner.exe` and approve the Windows administrator prompt. To build from source, install the .NET SDK, keep the `.mof` files and image assets beside `build.bat`, then run:
 
 ```bat
 build.bat
 ```
+
+The portable executable is created at `portable\GigabyteA16Tuner.exe`. Icons and WMI schemas are embedded in the executable; no sidecar asset files or installer are needed.
 
 ## Русская версия
 
@@ -59,6 +61,8 @@ build.bat
 ```bat
 build.bat
 ```
+
+После сборки portable-файл находится в `portable\GigabyteA16Tuner.exe`. Иконки и WMI-схемы встроены в exe, отдельные файлы ресурсов и установщик не нужны.
 
 ## Credits and license
 
