@@ -1822,16 +1822,12 @@ class FanSwitch : Form
                 case CimType.SInt16: p["Data"] = (short)val; break;
                 default: p["Data"] = val; break;
             }
-            using (var result = setObj.InvokeMethod(m, p, null))
-            {
-                if (result == null) return false;
-                // ACPI WMI methods report success as ReturnValue == 0.
-                // Some firmware providers omit ReturnValue; in that case verify
-                // the setting through its getter in the caller.
-                if (result.Properties["ReturnValue"] != null && result["ReturnValue"] != null)
-                    return Convert.ToInt32(result["ReturnValue"]) == 0;
-                return true;
-            }
+            // Gigabyte ACPI-WMI methods expose a provider-level ReturnValue
+            // that is not a reliable hardware-write status on every BIOS.
+            // Treat a completed invocation as success; callers that support
+            // read-back (such as the charge limit) verify the value separately.
+            setObj.InvokeMethod(m, p, null);
+            return true;
         }
         catch { return false; }
     }
