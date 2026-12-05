@@ -1772,7 +1772,7 @@ class FanSwitch : Form
         // Keep Gigabyte's existing, fuller getter schema untouched. The setter
         // definition is a superset for the methods this app uses; install it
         // only if required methods are absent.
-        string[] requiredSet = { "SetCurrentFanStep", "SetAutoFanStatus", "SetFixedFanSpeed", "SetGPUFanDuty", "SetStepFanStatus", "SetFixedFanStatus", "SetChargePolicy", "SetChargeStop", "SetPEG2orSG2" };
+        string[] requiredSet = { "SetCurrentFanStep", "SetAutoFanStatus", "SetFixedFanSpeed", "SetGPUFanDuty", "SetStepFanStatus", "SetFixedFanStatus", "SetFanModeNotify", "SetNvThermalTarget", "SetChargePolicy", "SetChargeStop", "SetPEG2orSG2" };
         string[] requiredGet = { "getRpm1", "getRpm2", "getCpuTemp", "getGpuTemp1", "GetCPUFanDuty", "GetGPUFanDuty", "GetFixedFanStatus", "GetAutoFanStatus", "GetChargePolicy", "GetChargeStop", "GetPEG2orSG2" };
 
         if (!WmiClassHasMethods("GB_WMIACPI_Set", requiredSet))
@@ -1822,27 +1822,27 @@ class FanSwitch : Form
         bool ok;
         if (m == "quiet")
         {
-            Write("SetFanModeNotify", 0);
-            ok = Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 0);
-            Write("SetNvThermalTarget", 1);
+            ok = Write("SetFanModeNotify", 0);
+            ok &= Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 0);
+            ok &= Write("SetNvThermalTarget", 1);
         }
         else if (m == "balance")
         {
-            Write("SetFanModeNotify", 1);
-            ok = Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 0);
-            Write("SetNvThermalTarget", 0);
+            ok = Write("SetFanModeNotify", 1);
+            ok &= Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 0);
+            ok &= Write("SetNvThermalTarget", 0);
         }
         else if (m == "turbo")
         {
-            Write("SetFanModeNotify", 3);
-            ok = Write("SetAutoFanStatus", 0) & Write("SetStepFanStatus", 1) & Write("SetFixedFanStatus", 1);
-            Write("SetNvThermalTarget", 0);
+            ok = Write("SetFanModeNotify", 3);
+            ok &= Write("SetAutoFanStatus", 0) & Write("SetStepFanStatus", 1) & Write("SetFixedFanStatus", 1);
+            ok &= Write("SetNvThermalTarget", 0);
         }
         else
         {
-            Write("SetFanModeNotify", 2);
-            ok = Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 1);
-            Write("SetNvThermalTarget", 0);
+            ok = Write("SetFanModeNotify", 2);
+            ok &= Write("SetFixedFanStatus", 0) & Write("SetStepFanStatus", 0) & Write("SetAutoFanStatus", 1);
+            ok &= Write("SetNvThermalTarget", 0);
         }
         if (!ok) { note = T("wmi_err"); return; }
         mode = m;

@@ -18,6 +18,15 @@ class GB_WMIACPI_Set
     [WmiMethodId(81), Implemented, Description("NVIDIA Dynamic Boost bias")]
     void SetNvPowerConfig([in, WmiDataId(1)] uint8 Data);
 
+    // BIOS performance preset notification and NVIDIA quiet target.
+    // These are invoked by SetMode; without schema entries, WMI cannot call them
+    // when the app has to register its own setter class.
+    [WmiMethodId(237), Implemented, Description("Notify BIOS of fan/performance mode")]
+    void SetFanModeNotify([in, WmiDataId(1)] uint8 Data);
+
+    [WmiMethodId(87), Implemented, Description("NVIDIA thermal target")]
+    void SetNvThermalTarget([in, WmiDataId(1)] uint8 Data);
+
     [WmiMethodId(102), Implemented, Description("Fan step index")]
     void SetCurrentFanStep([in, WmiDataId(1)] uint8 Data);
 
