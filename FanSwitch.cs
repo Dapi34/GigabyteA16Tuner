@@ -11,6 +11,9 @@ using System.Reflection;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
 using System.Threading;
+using System.Threading.Tasks;
+using System.Net;
+using System.IO.Compression;
 using System.Windows.Forms;
 using Microsoft.Win32;
 
@@ -63,7 +66,7 @@ class FanSwitch : Form
     Label planLabel, acFreqTitle, acFreqDesc, dcFreqTitle, dcFreqDesc, powerStatusLabel;
     Label dispResTitle, dispResValue, dispHzTitle, sysStatusLabel;
     Label batteryInfoLabel;
-    RoundedButton infoBtn, langBtn, ghBtn, tabFansBtn, tabPowerBtn, tabSysBtn, tabHwBtn, tabKeyboardBtn;
+    RoundedButton infoBtn, langBtn, ghBtn, tabFansBtn, tabPowerBtn, tabSysBtn, tabHwBtn, tabKeyboardBtn, tabAmdBtn;
     RoundedButton quietBtn, balanceBtn, turboBtn, autoBtn, createPlanBtn, applyPowerBtn, startupBtn, themeBtn;
     PictureBox cpuIconBox, gpuIconBox;
     GlassBar cpuDutyBar, gpuDutyBar;
@@ -71,7 +74,22 @@ class FanSwitch : Form
     ModernSlider acFreqSlider, dcFreqSlider;
     GlassComboBox planCombo, hzCombo;
     CheckBox boostCheck;
-    Panel fansPanel, powerPanel, sysPanel, hwPanel, keyboardPanel;
+    Panel fansPanel, powerPanel, sysPanel, hwPanel, keyboardPanel, amdPanel;
+    GlassComboBox amdProfileCombo;
+    ModernSlider[] amdSliders = new ModernSlider[4];
+    InlineNumericBadge[] amdInputs = new InlineNumericBadge[4];
+    InlineNumericBadge amdIntervalInput;
+    CheckBox amdBindCheck, amdWatchCheck;
+    RoundedButton amdApplyButton, amdLogButton;
+    Label amdProfileLabel, amdNoteLabel, amdIntervalLabel;
+    AmdLogForm amdLogForm;
+    System.Windows.Forms.Timer amdWatchTimer;
+    System.Windows.Forms.Timer amdLogResetTimer;
+    bool amdLoading, amdBusy;
+    int amdLoadedProfileIndex = 0;
+    int[] amdQuiet = new[] { 35, 45, 35, 90 }, amdBalance = new[] { 45, 55, 45, 90 }, amdAuto = new[] { 45, 55, 45, 90 }, amdTurbo = new[] { 55, 65, 55, 90 };
+    int amdHeight;
+    string amdLogPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GigabyteA16Tuner", "power-limits.log");
     Label hwChargeStatus;
     RoundedPanel gpuDeviceCard, chargeDeviceCard, afterburnerCard;
     bool gpuControlHidden, chargeControlHidden;
@@ -119,7 +137,7 @@ class FanSwitch : Form
     {
         ["ru"] = new Dictionary<string, string>
         {
-            ["title"] = "Gigabyte a16 Tuner",
+            ["title"] = "Gigabyte a16 Tuner", ["tab_amd"] = "Упр. ЦП",
             ["tab_fans"] = "Охлаждение", ["tab_power"] = "Питание и ЦП", ["tab_sys"] = "Система",
             ["quiet"] = "\u0422\u0438\u0445\u0438\u0439", ["balance"] = "\u0411\u0430\u043B\u0430\u043D\u0441", ["turbo"] = "\u0422\u0443\u0440\u0431\u043E", ["auto"] = "\u0410\u0432\u0442\u043E",
             ["tip_info"] = "О программе", ["tip_gh"] = "GitHub автора",
@@ -158,11 +176,12 @@ class FanSwitch : Form
             ["ab_title"] = "\u041F\u0440\u043E\u0444\u0438\u043B\u0438 GPU / MSI Afterburner", ["ab_enabled"] = "\u0410\u0432\u0442\u043E\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0430 \u043F\u0440\u043E\u0444\u0438\u043B\u044F Afterburner \u0434\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u043F\u0440\u0435\u0441\u0435\u0442\u0430", ["ab_not_found"] = "MSI Afterburner \u043D\u0435 \u043D\u0430\u0439\u0434\u0435\u043D", ["ab_found"] = "\u0414\u043B\u044F \u043A\u0430\u0436\u0434\u043E\u0433\u043E \u0440\u0435\u0436\u0438\u043C\u0430 \u0432\u044B\u0431\u0440\u0430\u043D \u0441\u0432\u043E\u0439 \u043F\u0440\u043E\u0444\u0438\u043B\u044C", ["ab_quiet"] = "\u0422\u0438\u0445\u0438\u0439", ["ab_balance"] = "\u0411\u0430\u043B\u0430\u043D\u0441", ["ab_auto"] = "\u0410\u0432\u0442\u043E", ["ab_turbo"] = "\u0422\u0443\u0440\u0431\u043E",
             ["gpu_reboot"] = "\u0421\u043C\u0435\u043D\u0430 \u0432\u0441\u0442\u0443\u043F\u0438\u0442 \u0432 \u0441\u0438\u043B\u0443 \u043F\u043E\u0441\u043B\u0435 \u043F\u0435\u0440\u0435\u0437\u0430\u0433\u0440\u0443\u0437\u043A\u0438.", ["gpu_hybrid_desc"] = "\u0413\u0438\u0431\u0440\u0438\u0434\u043D\u044B\u0439: \u0432\u0441\u0442\u0440\u043E\u0435\u043D\u043D\u0430\u044F + NVIDIA, \u044D\u043A\u043E\u043D\u043E\u043C\u0438\u044F \u0437\u0430\u0440\u044F\u0434\u0430.", ["gpu_discrete_desc"] = "\u0422\u043E\u043B\u044C\u043A\u043E NVIDIA: \u0434\u0438\u0441\u043A\u0440\u0435\u0442\u043D\u0430\u044F \u043A\u0430\u0440\u0442\u0430 \u0447\u0435\u0440\u0435\u0437 MUX.", ["charge_title"] = "\u041E\u0433\u0440\u0430\u043D\u0438\u0447\u0435\u043D\u0438\u0435 \u0437\u0430\u0440\u044F\u0434\u0430", ["charge_60"] = "60%", ["charge_80"] = "80%", ["charge_100"] = "100%",
             ["keys_title"] = "\u041A\u043B\u0430\u0432\u0438\u0430\u0442\u0443\u0440\u0430 \u0438 \u0442\u0430\u0447\u043F\u0430\u0434", ["fn_lock"] = "Fn Lock", ["win_lock"] = "\u0411\u043B\u043E\u043A\u0438\u0440\u043E\u0432\u043A\u0430 Win", ["touchpad"] = "\u0422\u0430\u0447\u043F\u0430\u0434",
-            ["hw_on"] = "\u0412\u043A\u043B", ["hw_off"] = "\u0412\u044B\u043A\u043B", ["hw_unavailable"] = "\u0424\u0443\u043D\u043A\u0446\u0438\u044F \u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u0442\u0430 \u0432 WMI \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0435.", ["hw_ready"] = "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u043E", ["hw_error"] = "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C."
+            ["hw_on"] = "\u0412\u043A\u043B", ["hw_off"] = "\u0412\u044B\u043A\u043B", ["hw_unavailable"] = "\u0424\u0443\u043D\u043A\u0446\u0438\u044F \u043D\u0435 \u043E\u0442\u043A\u0440\u044B\u0442\u0430 \u0432 WMI \u0434\u0440\u0430\u0439\u0432\u0435\u0440\u0435.", ["hw_ready"] = "\u0414\u043E\u0441\u0442\u0443\u043F\u043D\u043E", ["hw_error"] = "\u041D\u0435 \u0443\u0434\u0430\u043B\u043E\u0441\u044C \u043F\u0440\u0438\u043C\u0435\u043D\u0438\u0442\u044C.",
+            ["amd_profile"] = "Профиль охлаждения", ["amd_bind"] = "Применять лимиты при выборе режима охлаждения", ["amd_watch"] = "Проверять и восстанавливать", ["amd_interval"] = "Интервал проверки (сек.)", ["amd_apply"] = "Применить лимиты", ["amd_log"] = "Открыть журнал", ["amd_stapm"] = "STAPM (Вт)", ["amd_fast"] = "PPT Fast (Вт)", ["amd_slow"] = "PPT Slow (Вт)", ["amd_temp"] = "Темп. лимит (°C)", ["amd_note"] = "Требуются права администратора. Автопроверка выполняет чтение SMU."
         },
         ["eng"] = new Dictionary<string, string>
         {
-            ["title"] = "Gigabyte a16 Tuner",
+            ["title"] = "Gigabyte a16 Tuner", ["tab_amd"] = "CPU Ctrl",
             ["tab_fans"] = "Cooling", ["tab_power"] = "Power & CPU", ["tab_sys"] = "System",
             ["quiet"] = "Quiet", ["balance"] = "Balanced", ["turbo"] = "Turbo", ["auto"] = "Auto",
             ["tip_info"] = "About", ["tip_gh"] = "Author GitHub",
@@ -200,7 +219,8 @@ class FanSwitch : Form
             ["ab_title"] = "GPU profiles / MSI Afterburner", ["ab_enabled"] = "Load MSI Afterburner profile for each preset", ["ab_not_found"] = "MSI Afterburner not found", ["ab_found"] = "Each cooling preset loads its assigned profile", ["ab_quiet"] = "Quiet", ["ab_balance"] = "Balance", ["ab_auto"] = "Auto", ["ab_turbo"] = "Turbo",
             ["gpu_reboot"] = "Changes take effect after restart.", ["gpu_hybrid_desc"] = "Hybrid: integrated + NVIDIA graphics, saves battery.", ["gpu_discrete_desc"] = "NVIDIA only: direct discrete GPU mode via MUX.", ["charge_title"] = "Battery charge limit", ["charge_60"] = "60%", ["charge_80"] = "80%", ["charge_100"] = "100%",
             ["keys_title"] = "Keyboard and touchpad", ["fn_lock"] = "Fn Lock", ["win_lock"] = "Windows key lock", ["touchpad"] = "Touchpad",
-            ["hw_on"] = "On", ["hw_off"] = "Off", ["hw_unavailable"] = "This function is not exposed by the WMI driver.", ["hw_ready"] = "Available", ["hw_error"] = "Could not apply this setting."
+            ["hw_on"] = "On", ["hw_off"] = "Off", ["hw_unavailable"] = "This function is not exposed by the WMI driver.", ["hw_ready"] = "Available", ["hw_error"] = "Could not apply this setting.",
+            ["amd_profile"] = "Cooling profile", ["amd_bind"] = "Apply limits when changing cooling mode", ["amd_watch"] = "Check and restore limits", ["amd_interval"] = "Check interval (sec)", ["amd_apply"] = "Apply limits", ["amd_log"] = "Open log", ["amd_stapm"] = "STAPM (W)", ["amd_fast"] = "PPT Fast (W)", ["amd_slow"] = "PPT Slow (W)", ["amd_temp"] = "Temp limit (°C)", ["amd_note"] = "Administrator rights required. Auto-check reads the SMU."
         }
     };
 
@@ -282,7 +302,7 @@ class FanSwitch : Form
         BackColor = BgBase;
         ForeColor = Color.FromArgb(226, 234, 246);
         StartPosition = FormStartPosition.CenterScreen;
-        ClientSize = new Size(468, 464);
+        ClientSize = new Size(488, 464);
         DoubleBuffered = true;
 
         toolTip = new ToolTip { InitialDelay = 200, ReshowDelay = 100, AutoPopDelay = 7500, BackColor = DeepNavy, ForeColor = SoftSky };
@@ -300,6 +320,7 @@ class FanSwitch : Form
         BuildSystemTab();
         BuildHardwareTab();
         BuildKeyboardTab();
+        BuildAmdPowerTab();
         LoadSavedRegistryConfig();
         A16KeyboardLampArray.LoadAndApplySaved();
         SwitchTab("fans");
@@ -318,6 +339,9 @@ class FanSwitch : Form
         FormClosing += delegate
         {
             if (timer != null) timer.Stop();
+            if (amdWatchTimer != null) amdWatchTimer.Stop();
+            if (amdLogResetTimer != null) amdLogResetTimer.Stop();
+            SaveAmdProfileInputs();
             SaveRegistryConfig();
             if (trayIcon != null) { trayIcon.Visible = false; trayIcon.Dispose(); trayIcon = null; }
             if (trayMenu != null) { trayMenu.Dispose(); trayMenu = null; }
@@ -441,10 +465,94 @@ class FanSwitch : Form
                 if (afterburnerBalanceProfile != null) afterburnerBalanceProfile.Value = afterburnerBalance;
                 if (afterburnerAutoProfile != null) afterburnerAutoProfile.Value = afterburnerAuto;
                 if (afterburnerTurboProfile != null) afterburnerTurboProfile.Value = afterburnerTurbo;
+                // Suppress persistence handlers while restoring AMD state. Otherwise
+                // restoring the first checkbox can overwrite settings not read yet.
+                amdLoading = true;
+                int[][] amdProfiles = new[] { amdQuiet, amdBalance, amdAuto, amdTurbo };
+                string[] amdPrefixes = new[] { "AmdQuiet", "AmdBalance", "AmdAuto", "AmdTurbo" };
+                for (int p = 0; p < amdProfiles.Length; p++) for (int i = 0; i < 4; i++) { object saved = k.GetValue(amdPrefixes[p] + i); int n; if (saved != null && int.TryParse(saved.ToString(), out n)) amdProfiles[p][i] = Math.Max(i == 3 ? 60 : 8, Math.Min(i == 3 ? 105 : 125, n)); }
+                object amdInterval = k.GetValue("AmdWatchIntervalSec"); int interval; if (amdInterval != null && int.TryParse(amdInterval.ToString(), out interval)) amdIntervalInput.Value = Math.Max(5, Math.Min(300, interval));
+                object amdBind = k.GetValue("AmdBindToFanMode"); if (amdBind != null) amdBindCheck.Checked = Convert.ToInt32(amdBind) != 0;
+                object amdWatch = k.GetValue("AmdWatchEnabled"); if (amdWatch != null) amdWatchCheck.Checked = Convert.ToInt32(amdWatch) != 0;
+                amdLoading = false;
+                if (amdWatchCheck.Checked)
+                {
+                    if (amdWatchTimer == null) { amdWatchTimer = new System.Windows.Forms.Timer(); amdWatchTimer.Tick += delegate { QueueAmdCheck(); }; }
+                    amdWatchTimer.Interval = (int)amdIntervalInput.Value * 1000;
+                    amdWatchTimer.Start();
+                }
+                if (amdProfileCombo != null) { amdLoading = true; amdProfileCombo.SelectedIndex = ModeIndex(startMode); amdLoading = false; LoadAmdProfile(ModeIndex(startMode)); }
             }
             ApplyPowerSettings(false);
         }
+        catch { amdLoading = false; }
+        // Read AMD preferences separately so an unrelated setting parse failure
+        // cannot prevent these two checkboxes from being restored.
+        LoadAmdOptions();
+    }
+
+    string AmdSettingsPath
+    {
+        get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GigabyteA16Tuner", "amd-settings.ini"); }
+    }
+
+    void SaveAmdOptions()
+    {
+        int bind = amdBindCheck != null && amdBindCheck.Checked ? 1 : 0;
+        int watch = amdWatchCheck != null && amdWatchCheck.Checked ? 1 : 0;
+        int interval = amdIntervalInput == null ? 15 : (int)amdIntervalInput.Value;
+        try
+        {
+            string dir = Path.GetDirectoryName(AmdSettingsPath);
+            if (!Directory.Exists(dir)) Directory.CreateDirectory(dir);
+            File.WriteAllLines(AmdSettingsPath, new[] { "bind=" + bind, "watch=" + watch, "interval=" + interval });
+        }
         catch { }
+        StoreHardwareValue("AmdBindToFanMode", bind);
+        StoreHardwareValue("AmdWatchEnabled", watch);
+        StoreHardwareValue("AmdWatchIntervalSec", interval);
+    }
+
+    void LoadAmdOptions()
+    {
+        try
+        {
+            int bindValue = -1, watchValue = -1, intervalValue = -1;
+            try
+            {
+                if (File.Exists(AmdSettingsPath))
+                    foreach (string line in File.ReadAllLines(AmdSettingsPath))
+                    {
+                        string[] pair = line.Split('='); int n;
+                        if (pair.Length != 2 || !int.TryParse(pair[1].Trim(), out n)) continue;
+                        if (pair[0].Trim() == "bind") bindValue = n;
+                        else if (pair[0].Trim() == "watch") watchValue = n;
+                        else if (pair[0].Trim() == "interval") intervalValue = n;
+                    }
+            }
+            catch { }
+            if (bindValue < 0 || watchValue < 0 || intervalValue < 0)
+                using (var k = Registry.CurrentUser.OpenSubKey(AppRegKey, false))
+                    if (k != null)
+                    {
+                        if (bindValue < 0) { object v = k.GetValue("AmdBindToFanMode"); if (v != null) bindValue = Convert.ToInt32(v); }
+                        if (watchValue < 0) { object v = k.GetValue("AmdWatchEnabled"); if (v != null) watchValue = Convert.ToInt32(v); }
+                        if (intervalValue < 0) { object v = k.GetValue("AmdWatchIntervalSec"); if (v != null) intervalValue = Convert.ToInt32(v); }
+                    }
+            amdLoading = true;
+            if (bindValue >= 0) amdBindCheck.Checked = bindValue != 0;
+            if (watchValue >= 0) amdWatchCheck.Checked = watchValue != 0;
+            if (intervalValue >= 0) amdIntervalInput.Value = Math.Max(5, Math.Min(300, intervalValue));
+            amdLoading = false;
+            if (amdWatchCheck.Checked)
+            {
+                if (amdWatchTimer == null) { amdWatchTimer = new System.Windows.Forms.Timer(); amdWatchTimer.Tick += delegate { QueueAmdCheck(); }; }
+                amdWatchTimer.Interval = (int)amdIntervalInput.Value * 1000;
+                amdWatchTimer.Start();
+            }
+            else if (amdWatchTimer != null) amdWatchTimer.Stop();
+        }
+        catch { amdLoading = false; }
     }
 
     void SaveRegistryConfig()
@@ -467,6 +575,12 @@ class FanSwitch : Form
                 k.SetValue("AfterburnerBalanceProfile", afterburnerBalanceProfile == null ? afterburnerBalance : (int)afterburnerBalanceProfile.Value);
                 k.SetValue("AfterburnerAutoProfile", afterburnerAutoProfile == null ? afterburnerAuto : (int)afterburnerAutoProfile.Value);
                 k.SetValue("AfterburnerTurboProfile", afterburnerTurboProfile == null ? afterburnerTurbo : (int)afterburnerTurboProfile.Value);
+                int[][] amdProfiles = new[] { amdQuiet, amdBalance, amdAuto, amdTurbo };
+                string[] amdPrefixes = new[] { "AmdQuiet", "AmdBalance", "AmdAuto", "AmdTurbo" };
+                for (int p = 0; p < amdProfiles.Length; p++) for (int i = 0; i < 4; i++) k.SetValue(amdPrefixes[p] + i, amdProfiles[p][i]);
+                if (amdBindCheck != null) k.SetValue("AmdBindToFanMode", amdBindCheck.Checked ? 1 : 0);
+                if (amdWatchCheck != null) k.SetValue("AmdWatchEnabled", amdWatchCheck.Checked ? 1 : 0);
+                if (amdIntervalInput != null) k.SetValue("AmdWatchIntervalSec", (int)amdIntervalInput.Value);
             }
         }
         catch { }
@@ -528,6 +642,16 @@ class FanSwitch : Form
         if (afterburnerAutoProfile != null) afterburnerAutoProfile.SetPalette(BgCtrl, SoftSky);
         if (afterburnerTurboProfile != null) afterburnerTurboProfile.SetPalette(BgCtrl, SoftSky);
         if (keyboardBrightness != null) { keyboardBrightness.ActiveColor = SoftSky; keyboardBrightness.TrackColor = BgPill; keyboardBrightness.Invalidate(); }
+        if (amdPanel != null)
+        {
+            amdPanel.BackColor = BgBase;
+            if (amdProfileCombo != null) { amdProfileCombo.AccentColor = SoftSky; amdProfileCombo.BaseColor = BgCtrl; amdProfileCombo.BorderColor = BorderSoft; amdProfileCombo.Invalidate(); }
+            if (amdSliders != null) foreach (ModernSlider slider in amdSliders) if (slider != null) { slider.ActiveColor = SoftSky; slider.TrackColor = BgPill; slider.Invalidate(); }
+            if (amdInputs != null) foreach (InlineNumericBadge input in amdInputs) if (input != null) input.SetPalette(BgCtrl, SoftSky);
+            if (amdApplyButton != null) { amdApplyButton.BaseColor = DeepNavy; amdApplyButton.BorderColor = BorderSoft; amdApplyButton.ForeColor = Color.White; }
+            if (amdLogButton != null) { amdLogButton.BaseColor = BgCtrl; amdLogButton.BorderColor = BorderSoft; amdLogButton.ForeColor = SoftSky; }
+            if (amdIntervalInput != null) amdIntervalInput.SetPalette(BgCtrl, SoftSky);
+        }
         themeBtn.ForeColor = SoftSky;
         toolTip.BackColor = DeepNavy; toolTip.ForeColor = SoftSky;
         RefreshThemePanels(this);
@@ -945,40 +1069,43 @@ class FanSwitch : Form
     void BuildTopAndTabs()
     {
         titleLabel = MakeLabel(18, 12, 282, 22, new Font("Segoe UI Variable Display", 11.5f, FontStyle.Bold), Color.FromArgb(232, 238, 248));
+        titleLabel.Text = T("title");
         Controls.Add(titleLabel);
 
-        infoBtn = new RoundedButton { Left = 308, Top = 9, Width = 32, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft };
+        infoBtn = new RoundedButton { Left = 328, Top = 9, Width = 32, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft };
         var infoImg = LoadEmbeddedImg("ico.png", 17, 17, true);
         if (infoImg != null) infoBtn.IconImage = infoImg; else { infoBtn.Text = "i"; infoBtn.ForeColor = SoftSky; infoBtn.Font = new Font("Segoe UI", 10f, FontStyle.Bold); }
         infoBtn.Click += delegate { MessageBox.Show(this, T("info_body"), T("info_title"), MessageBoxButtons.OK, MessageBoxIcon.Information); };
         Controls.Add(infoBtn);
 
-        langBtn = new RoundedButton { Left = 346, Top = 9, Width = 54, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
+        langBtn = new RoundedButton { Left = 366, Top = 9, Width = 54, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold) };
         langBtn.Click += delegate { lang = lang == "ru" ? "eng" : "ru"; ApplyLanguage(); SaveRegistryConfig(); };
         Controls.Add(langBtn);
 
-        ghBtn = new RoundedButton { Left = 406, Top = 9, Width = 44, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft };
+        ghBtn = new RoundedButton { Left = 426, Top = 9, Width = 44, Height = 28, Radius = 9, BaseColor = BgCtrl, BorderColor = BorderSoft };
         var ghImg = LoadEmbeddedImg("github-light.png", 18, 18, false);
         if (ghImg != null) ghBtn.IconImage = ghImg; else { ghBtn.Text = "GH"; ghBtn.ForeColor = SoftSky; ghBtn.Font = new Font("Segoe UI", 8.5f, FontStyle.Bold); }
         ghBtn.Click += delegate { try { Process.Start(new ProcessStartInfo(GitHubUrl) { UseShellExecute = true }); } catch { } };
         Controls.Add(ghBtn);
 
-        var pill = new RoundedPanel { Left = 18, Top = 48, Width = 432, Height = 38, Radius = 14, FillColor = BgPill, BorderColor = BorderSoft };
+        var pill = new RoundedPanel { Left = 18, Top = 48, Width = 452, Height = 38, Radius = 14, FillColor = BgPill, BorderColor = BorderSoft };
         Controls.Add(pill);
 
-        int bw = 84;
+        int bw = 73;
         Font tabFont = new Font("Segoe UI", 7f, FontStyle.Bold);
-        tabFansBtn = new RoundedButton { Left = 4, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
-        tabPowerBtn = new RoundedButton { Left = 89, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
-        tabSysBtn = new RoundedButton { Left = 174, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
-        tabKeyboardBtn = new RoundedButton { Left = 259, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
-        tabHwBtn = new RoundedButton { Left = 344, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont };
+        tabFansBtn = new RoundedButton { Left = 2, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_fans", Text = T("tab_fans") };
+        tabPowerBtn = new RoundedButton { Left = 76, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_power", Text = T("tab_power") };
+        tabSysBtn = new RoundedButton { Left = 150, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_sys", Text = T("tab_sys") };
+        tabKeyboardBtn = new RoundedButton { Left = 224, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_keyboard", Text = T("tab_keyboard") };
+        tabHwBtn = new RoundedButton { Left = 298, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_hw", Text = T("tab_hw") };
+        tabAmdBtn = new RoundedButton { Left = 372, Top = 4, Width = bw, Height = 30, Radius = 9, Font = tabFont, Tag = "tab_amd", Text = T("tab_amd") };
         tabFansBtn.Click += delegate { SwitchTab("fans"); };
         tabPowerBtn.Click += delegate { SwitchTab("power"); };
         tabSysBtn.Click += delegate { SwitchTab("sys"); };
         tabKeyboardBtn.Click += delegate { SwitchTab("keyboard"); };
         tabHwBtn.Click += delegate { SwitchTab("hw"); };
-        pill.Controls.AddRange(new Control[] { tabFansBtn, tabPowerBtn, tabSysBtn, tabKeyboardBtn, tabHwBtn });
+        tabAmdBtn.Click += delegate { SwitchTab("amd"); };
+        pill.Controls.AddRange(new Control[] { tabFansBtn, tabPowerBtn, tabSysBtn, tabKeyboardBtn, tabHwBtn, tabAmdBtn });
     }
 
     void SwitchTab(string t)
@@ -989,18 +1116,26 @@ class FanSwitch : Form
         sysPanel.Visible = t == "sys";
         hwPanel.Visible = t == "hw";
         keyboardPanel.Visible = t == "keyboard";
+        amdPanel.Visible = t == "amd";
+        Panel activePanel = t == "fans" ? fansPanel : (t == "power" ? powerPanel : (t == "sys" ? sysPanel : (t == "keyboard" ? keyboardPanel : (t == "amd" ? amdPanel : hwPanel))));
+        if (activePanel != null) activePanel.BringToFront();
+        titleLabel.BringToFront();
+        foreach (Control c in Controls) if (c is RoundedPanel && c.Top == 48) c.BringToFront();
         SetSeg(tabFansBtn, t == "fans");
         SetSeg(tabPowerBtn, t == "power");
         SetSeg(tabSysBtn, t == "sys");
         SetSeg(tabHwBtn, t == "hw");
         SetSeg(tabKeyboardBtn, t == "keyboard");
+        SetSeg(tabAmdBtn, t == "amd");
 
-        int contentH = t == "fans" ? fansHeight : (t == "power" ? powerHeight : (t == "sys" ? sysHeight : (t == "keyboard" ? keyboardHeight : hwHeight)));
+        int contentH = t == "fans" ? fansHeight : (t == "power" ? powerHeight : (t == "sys" ? sysHeight : (t == "keyboard" ? keyboardHeight : (t == "amd" ? amdHeight : hwHeight))));
         ClientSize = new Size(ClientSize.Width, 96 + contentH + 14);
+        PerformLayout();
     }
 
     void SetSeg(RoundedButton b, bool active)
     {
+        if (b.Tag is string && I18n[lang].ContainsKey((string)b.Tag)) b.Text = T((string)b.Tag);
         b.BaseColor = active ? DeepNavy : Color.Transparent;
         b.ForeColor = active ? SoftSky : Color.FromArgb(166, 178, 198);
         b.BorderColor = Color.Transparent;
@@ -1272,6 +1407,205 @@ class FanSwitch : Form
         keyboardAvailable = false; try { keyboardAvailable = A16KeyboardLampArray.Available(); } catch { }
         UpdateKeyboardControls();
         keyboardHeight = 316;
+    }
+
+    void BuildAmdPowerTab()
+    {
+        ClearExpiredAmdLog();
+        amdLogResetTimer = new System.Windows.Forms.Timer { Interval = 60 * 60 * 1000 };
+        amdLogResetTimer.Tick += delegate { ResetAmdLog(); };
+        amdLogResetTimer.Start();
+        amdPanel = new Panel { Left = 0, Top = 96, Width = ClientSize.Width, Height = 436, BackColor = BgBase, Visible = false };
+        Controls.Add(amdPanel);
+        var card = new RoundedPanel { Left = 18, Top = 0, Width = 452, Height = 428, Radius = 13, FillColor = BgCard, BorderColor = BorderSoft };
+        amdPanel.Controls.Add(card);
+        amdProfileLabel = MakeLabel(16, 10, 130, 22, new Font("Segoe UI", 8.5f, FontStyle.Bold), Color.FromArgb(212, 222, 238), text: T("amd_profile"));
+        card.Controls.Add(amdProfileLabel);
+        amdProfileCombo = new GlassComboBox { Left = 150, Top = 7, Width = 285, Height = 28, ForeColor = Color.FromArgb(228, 236, 248), AccentColor = SoftSky, BaseColor = BgCtrl, BorderColor = BorderSoft, Font = new Font("Segoe UI", 8.5f) };
+        card.Controls.Add(amdProfileCombo);
+        amdProfileCombo.SelectedIndexChanged += delegate { if (!amdLoading) { SaveAmdProfileInputs(); LoadAmdProfile(amdProfileCombo.SelectedIndex); } };
+
+        string[] labels = new[] { "amd_stapm", "amd_fast", "amd_slow", "amd_temp" };
+        int[] mins = new[] { 8, 8, 8, 60 }, maxs = new[] { 125, 125, 125, 105 };
+        for (int i = 0; i < 4; i++)
+        {
+            int row = i, top = 43 + i * 55;
+            card.Controls.Add(MakeLabel(14, top + 8, 112, 22, new Font("Segoe UI", 8.2f, FontStyle.Bold), Color.FromArgb(212, 222, 238), text: T(labels[i])));
+            var slider = new ModernSlider { Left = 122, Top = top + 5, Width = 228, Height = 30, Minimum = mins[i], Maximum = maxs[i], Step = 1, ActiveColor = SoftSky, TrackColor = BgPill };
+            var input = new InlineNumericBadge { Left = 355, Top = top + 6, Width = 80, Height = 26, Minimum = mins[i], Maximum = maxs[i], Value = i == 3 ? 90 : 45, BaseColor = BgCtrl, AccentColor = SoftSky, ForeColor = Color.FromArgb(228, 236, 248), Font = new Font("Consolas", 9f, FontStyle.Bold) };
+            slider.ValueChanged += delegate { if (amdLoading) return; amdLoading = true; input.Value = slider.Value; amdLoading = false; SaveAmdProfileInputs(); };
+            input.ValueChanged += delegate { if (amdLoading) return; amdLoading = true; slider.Value = (int)input.Value; amdLoading = false; SaveAmdProfileInputs(); };
+            amdSliders[i] = slider; amdInputs[i] = input; card.Controls.Add(slider); card.Controls.Add(input);
+        }
+        amdBindCheck = new CheckBox { Left = 15, Top = 250, Width = 420, Height = 22, ForeColor = Color.White, Text = T("amd_bind") };
+        amdWatchCheck = new CheckBox { Left = 15, Top = 275, Width = 265, Height = 22, ForeColor = Color.White, Text = T("amd_watch") };
+        card.Controls.Add(amdBindCheck); card.Controls.Add(amdWatchCheck);
+        amdIntervalLabel = MakeLabel(15, 301, 145, 22, new Font("Segoe UI", 8f, FontStyle.Bold), Color.FromArgb(212, 222, 238), text: T("amd_interval"));
+        card.Controls.Add(amdIntervalLabel);
+        amdIntervalInput = new InlineNumericBadge { Left = 165, Top = 300, Width = 66, Height = 26, Minimum = 5, Maximum = 300, Step = 1, Value = 15, BaseColor = BgCtrl, AccentColor = SoftSky, ForeColor = Color.FromArgb(228, 236, 248), Font = new Font("Consolas", 9f, FontStyle.Bold) };
+        card.Controls.Add(amdIntervalInput);
+        amdApplyButton = new RoundedButton { Left = 15, Top = 328, Width = 200, Height = 38, Radius = 10, BaseColor = DeepNavy, BorderColor = BorderSoft, ForeColor = Color.White, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Text = T("amd_apply") };
+        amdLogButton = new RoundedButton { Left = 225, Top = 328, Width = 210, Height = 38, Radius = 10, BaseColor = BgCtrl, BorderColor = BorderSoft, ForeColor = SoftSky, Font = new Font("Segoe UI", 8.5f, FontStyle.Bold), Text = T("amd_log") };
+        card.Controls.Add(amdApplyButton); card.Controls.Add(amdLogButton);
+        amdNoteLabel = MakeLabel(15, 376, 420, 38, new Font("Segoe UI", 7.1f), Color.FromArgb(160, 174, 196), text: T("amd_note"));
+        card.Controls.Add(amdNoteLabel);
+        amdApplyButton.Click += delegate { QueueAmdApply("manual"); };
+        amdLogButton.Click += delegate { ShowAmdLog(); };
+        amdBindCheck.CheckedChanged += delegate { if (!amdLoading) { SaveAmdOptions(); SaveRegistryConfig(); } };
+        amdIntervalInput.ValueChanged += delegate { if (amdWatchTimer != null) amdWatchTimer.Interval = (int)amdIntervalInput.Value * 1000; if (!amdLoading) { SaveAmdOptions(); SaveRegistryConfig(); } };
+        amdWatchCheck.CheckedChanged += delegate
+        {
+            if (amdLoading) return;
+            if (amdWatchCheck.Checked) { if (amdWatchTimer == null) { amdWatchTimer = new System.Windows.Forms.Timer(); amdWatchTimer.Tick += delegate { QueueAmdCheck(); }; } amdWatchTimer.Interval = (int)amdIntervalInput.Value * 1000; amdWatchTimer.Start(); AmdLog("Автопроверка включена: раз в " + amdIntervalInput.Value + " сек."); }
+            else { if (amdWatchTimer != null) amdWatchTimer.Stop(); AmdLog("Автопроверка выключена."); }
+            SaveAmdOptions();
+            SaveRegistryConfig();
+        };
+        amdHeight = 436;
+        FillAmdProfileNames();
+        LoadAmdProfile(ModeIndex(mode));
+    }
+
+    int ModeIndex(string m) { return m == "quiet" ? 0 : (m == "balance" ? 1 : (m == "turbo" ? 3 : 2)); }
+    int[] AmdProfile(int i) { return i == 0 ? amdQuiet : (i == 1 ? amdBalance : (i == 2 ? amdAuto : amdTurbo)); }
+    void FillAmdProfileNames()
+    {
+        if (amdProfileCombo == null) return;
+        amdLoading = true; amdProfileCombo.Items.Clear();
+        amdProfileCombo.Items.AddRange(new[] { T("quiet"), T("balance"), T("auto"), T("turbo") });
+        amdProfileCombo.SelectedIndex = Math.Max(0, Math.Min(3, ModeIndex(mode)));
+        amdLoading = false;
+    }
+    void LoadAmdProfile(int index)
+    {
+        if (amdInputs[0] == null) return;
+        amdLoadedProfileIndex = Math.Max(0, Math.Min(3, index));
+        int[] values = AmdProfile(amdLoadedProfileIndex);
+        amdLoading = true;
+        for (int i = 0; i < 4; i++) { int v = Math.Max((int)amdInputs[i].Minimum, Math.Min((int)amdInputs[i].Maximum, values[i])); amdInputs[i].Value = v; amdSliders[i].Value = v; }
+        amdLoading = false;
+    }
+    void SaveAmdProfileInputs()
+    {
+        if (amdLoading || amdProfileCombo == null || amdLoadedProfileIndex < 0 || amdInputs[0] == null) return;
+        int[] values = AmdProfile(amdLoadedProfileIndex);
+        for (int i = 0; i < 4; i++) values[i] = (int)amdInputs[i].Value;
+        SaveRegistryConfig();
+    }
+    void SyncAmdProfileToMode()
+    {
+        if (amdProfileCombo == null) return;
+        SaveAmdProfileInputs();
+        int index = ModeIndex(mode);
+        amdLoading = true; amdProfileCombo.SelectedIndex = index; amdLoading = false;
+        LoadAmdProfile(index);
+        if (amdBindCheck != null && amdBindCheck.Checked) QueueAmdApply("профиль " + mode);
+    }
+
+    string AmdToolPath { get { return Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "GigabyteA16Tuner", "RyzenAdj", "ryzenadj.exe"); } }
+    string AmdArgs(int[] v) { return "--stapm-limit=" + (v[0] * 1000) + " --fast-limit=" + (v[1] * 1000) + " --slow-limit=" + (v[2] * 1000) + " --tctl-temp=" + v[3] + " --info"; }
+    void QueueAmdApply(string source)
+    {
+        if (amdBusy) { AmdLog("Команда пропущена: RyzenAdj уже выполняется."); return; }
+        int[] values = (int[])AmdProfile(amdProfileCombo.SelectedIndex).Clone();
+        amdBusy = true; amdApplyButton.Enabled = false;
+        Task.Run(delegate
+        {
+            ProcessResult result = RunAmdTool(AmdArgs(values));
+            AmdLog("Применение (" + source + "), код " + result.Code + ":\r\n" + result.Output);
+            BeginInvoke(new MethodInvoker(delegate { amdBusy = false; amdApplyButton.Enabled = true; if (result.Code != 0 && amdWatchCheck.Checked) StopAmdWatchAfterError("Применение не удалось"); }));
+        });
+    }
+    void StopAmdWatchAfterError(string reason)
+    {
+        // Keep the user's saved preference checked. A runtime RyzenAdj error should
+        // stop retries for this session without silently clearing that preference.
+        if (amdWatchTimer != null) amdWatchTimer.Stop();
+        AmdLog("Автопроверка остановлена: " + reason + ". Галочка сохранена; повторный запуск будет при следующем старте.");
+    }
+    void QueueAmdCheck()
+    {
+        if (amdBusy || amdProfileCombo == null || amdProfileCombo.SelectedIndex < 0) return;
+        int[] target = (int[])AmdProfile(amdProfileCombo.SelectedIndex).Clone();
+        amdBusy = true;
+        Task.Run(delegate
+        {
+            ProcessResult read = RunAmdTool("--info");
+            decimal fast = 0, slow = 0, temp = 0;
+            bool parsed = read.Code == 0 && TryAmdLimit(read.Output, "PPT LIMIT FAST", out fast) && TryAmdLimit(read.Output, "PPT LIMIT SLOW", out slow) && TryAmdLimit(read.Output, "THM LIMIT CORE", out temp);
+            if (!parsed)
+            {
+                AmdLog("Автопроверка: чтение RyzenAdj не удалось (код " + read.Code + "): " + read.Output);
+                BeginInvoke(new MethodInvoker(delegate { amdBusy = false; StopAmdWatchAfterError("не удалось прочитать лимиты"); })); return;
+            }
+            bool mismatch = Math.Abs(fast - target[1]) > 0.6m || Math.Abs(slow - target[2]) > 0.6m || Math.Abs(temp - target[3]) > 0.6m;
+            if (mismatch)
+            {
+                AmdLog("Обнаружено изменение PPT/температурного лимита; повторяю заданный профиль.");
+                Thread.Sleep(3000);
+                ProcessResult write = RunAmdTool(AmdArgs(target));
+                AmdLog("Автовосстановление, код " + write.Code + ":\r\n" + write.Output);
+                if (write.Code != 0) BeginInvoke(new MethodInvoker(delegate { StopAmdWatchAfterError("RyzenAdj завершился с ошибкой"); }));
+            }
+            BeginInvoke(new MethodInvoker(delegate { amdBusy = false; }));
+        });
+    }
+    bool TryAmdLimit(string output, string key, out decimal value)
+    {
+        value = 0;
+        foreach (string line in output.Split(new[] { '\r', '\n' }, StringSplitOptions.RemoveEmptyEntries))
+        {
+            if (line.IndexOf(key, StringComparison.OrdinalIgnoreCase) < 0) continue;
+            string[] cells = line.Split('|');
+            return cells.Length > 2 && Decimal.TryParse(cells[2].Trim(), System.Globalization.NumberStyles.Float, System.Globalization.CultureInfo.InvariantCulture, out value);
+        }
+        return false;
+    }
+    ProcessResult RunAmdTool(string args)
+    {
+        try
+        {
+            if (!File.Exists(AmdToolPath))
+            {
+                ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+                string dir = Path.GetDirectoryName(AmdToolPath); Directory.CreateDirectory(dir);
+                string zip = Path.Combine(dir, "ryzenadj-win64.zip");
+                using (var wc = new WebClient()) wc.DownloadFile("https://github.com/FlyGoat/RyzenAdj/releases/download/v0.19.0/ryzenadj-win64.zip", zip);
+                ZipFile.ExtractToDirectory(zip, dir); try { File.Delete(zip); } catch { }
+                if (!File.Exists(AmdToolPath)) return new ProcessResult { Code = -1, Output = "В загруженном архиве нет ryzenadj.exe." };
+                AmdLog("RyzenAdj 0.19.0 загружен из официального GitHub Releases.");
+            }
+            var start = new ProcessStartInfo { FileName = AmdToolPath, Arguments = args, WorkingDirectory = Path.GetDirectoryName(AmdToolPath), UseShellExecute = false, CreateNoWindow = true, RedirectStandardOutput = true, RedirectStandardError = true };
+            using (Process p = Process.Start(start))
+            {
+                Task<string> stdout = Task.Factory.StartNew(delegate { return p.StandardOutput.ReadToEnd(); });
+                Task<string> stderr = Task.Factory.StartNew(delegate { return p.StandardError.ReadToEnd(); });
+                p.WaitForExit();
+                return new ProcessResult { Code = p.ExitCode, Output = stdout.Result + stderr.Result };
+            }
+        }
+        catch (Exception ex) { return new ProcessResult { Code = -1, Output = ex.Message }; }
+    }
+    sealed class ProcessResult { public int Code; public string Output; }
+    void AmdLog(string message)
+    {
+        string line = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss") + "  " + message;
+        try { Directory.CreateDirectory(Path.GetDirectoryName(amdLogPath)); File.AppendAllText(amdLogPath, line + Environment.NewLine); } catch { }
+        if (amdLogForm != null && !amdLogForm.IsDisposed) try { amdLogForm.Append(line); } catch { }
+    }
+    void ClearExpiredAmdLog()
+    {
+        try { if (File.Exists(amdLogPath) && DateTime.Now - File.GetLastWriteTime(amdLogPath) >= TimeSpan.FromHours(1)) ResetAmdLog(); } catch { }
+    }
+    void ResetAmdLog()
+    {
+        try { Directory.CreateDirectory(Path.GetDirectoryName(amdLogPath)); File.WriteAllText(amdLogPath, ""); } catch { }
+        if (amdLogForm != null && !amdLogForm.IsDisposed) try { amdLogForm.ClearLog(); } catch { }
+    }
+    void ShowAmdLog()
+    {
+        if (amdLogForm == null || amdLogForm.IsDisposed) amdLogForm = new AmdLogForm(amdLogPath);
+        amdLogForm.Show(this); amdLogForm.BringToFront();
     }
 
     void UpdateKeyboardControls()
@@ -1559,7 +1893,7 @@ class FanSwitch : Form
         trayOpenItem.Text = lang == "ru" ? "\u041E\u0442\u043A\u0440\u044B\u0442\u044C" : "Open";
         trayExitItem.Text = lang == "ru" ? "\u0412\u044B\u0445\u043E\u0434" : "Exit";
         trayIcon.Text = TrayCaption();
-        tabFansBtn.Text = T("tab_fans"); tabPowerBtn.Text = T("tab_power"); tabSysBtn.Text = T("tab_sys"); tabHwBtn.Text = T("tab_hw"); tabKeyboardBtn.Text = T("tab_keyboard");
+        tabFansBtn.Text = T("tab_fans"); tabPowerBtn.Text = T("tab_power"); tabSysBtn.Text = T("tab_sys"); tabHwBtn.Text = T("tab_hw"); tabKeyboardBtn.Text = T("tab_keyboard"); tabAmdBtn.Text = T("tab_amd");
         toolTip.SetToolTip(gpuHybridBtn, T("gpu_hybrid_desc")); toolTip.SetToolTip(gpuDiscreteBtn, T("gpu_discrete_desc"));
         quietBtn.Text = T("quiet"); balanceBtn.Text = T("balance"); turboBtn.Text = T("turbo"); autoBtn.Text = T("auto");
 
@@ -1582,6 +1916,17 @@ class FanSwitch : Form
         acFreqTitle.Text = T("ac_freq"); acFreqDesc.Text = T("ac_desc");
         dcFreqTitle.Text = T("dc_freq"); dcFreqDesc.Text = T("dc_desc");
         applyPowerBtn.Text = T("apply_power");
+        if (amdPanel != null)
+        {
+            FillAmdProfileNames();
+            LoadAmdProfile(ModeIndex(mode));
+            amdProfileLabel.Text = T("amd_profile"); amdIntervalLabel.Text = T("amd_interval"); amdBindCheck.Text = T("amd_bind"); amdWatchCheck.Text = T("amd_watch"); amdApplyButton.Text = T("amd_apply"); amdLogButton.Text = T("amd_log"); amdNoteLabel.Text = T("amd_note");
+            amdProfileCombo.AccentColor = SoftSky; amdProfileCombo.BaseColor = BgCtrl; amdProfileCombo.BorderColor = BorderSoft;
+            foreach (ModernSlider slider in amdSliders) if (slider != null) { slider.ActiveColor = SoftSky; slider.TrackColor = BgPill; slider.Invalidate(); }
+            string[] keys = new[] { "amd_stapm", "amd_fast", "amd_slow", "amd_temp" };
+            Control card = amdPanel.Controls.Count > 0 ? amdPanel.Controls[0] : null;
+            if (card != null) foreach (Control child in card.Controls) if (child is Label && child.Top >= 45 && child.Top <= 220) { int i = (child.Top - 51) / 55; if (i >= 0 && i < keys.Length) child.Text = T(keys[i]); }
+        }
 
         foreach (Control c in sysPanel.Controls)
             if (c.Tag is Label[]) foreach (Label lbl in (Label[])c.Tag) if (lbl.Tag is string) lbl.Text = T((string)lbl.Tag);
@@ -1599,6 +1944,7 @@ class FanSwitch : Form
         themeBtn.Text = T("theme_btn") + ": " + ThemeName();
         RefreshPowerStatusText();
         RefreshSysStatusText();
+        SwitchTab(currentTab);
         UpdateButtons();
         UpdateHardwareControls();
     }
@@ -1675,6 +2021,7 @@ class FanSwitch : Form
 
     void UpdateButtons()
     {
+        quietBtn.Text = T("quiet"); balanceBtn.Text = T("balance"); turboBtn.Text = T("turbo"); autoBtn.Text = T("auto");
         quietBtn.BaseColor = mode == "quiet" ? Color.FromArgb(20, 62, 56) : BgCard;
         quietBtn.BorderColor = mode == "quiet" ? Color.Transparent : BorderSoft;
         quietBtn.ForeColor = mode == "quiet" ? SoftMint : Color.FromArgb(218, 226, 240);
@@ -1864,6 +2211,7 @@ class FanSwitch : Form
         if (!ok) { note = T("wmi_err"); return; }
         mode = m;
         ApplyAfterburnerProfile(m);
+        SyncAmdProfileToMode();
     }
 
     void OnTimer()
@@ -1889,6 +2237,33 @@ class FanSwitch : Form
             ApplyPowerSettings(false);
         }
         UpdateButtons();
+    }
+}
+
+class AmdLogForm : Form
+{
+    TextBox view;
+    string path;
+    public AmdLogForm(string file)
+    {
+        path = file; Text = "AMD RyzenAdj — журнал"; Width = 760; Height = 520; StartPosition = FormStartPosition.CenterParent;
+        BackColor = Color.FromArgb(25, 22, 38); ForeColor = Color.White;
+        view = new TextBox { Dock = DockStyle.Fill, Multiline = true, ReadOnly = true, ScrollBars = ScrollBars.Both, WordWrap = false, BackColor = Color.FromArgb(16, 15, 23), ForeColor = Color.FromArgb(220, 220, 230), Font = new Font("Consolas", 9) };
+        Controls.Add(view);
+        try { if (File.Exists(path)) view.Text = File.ReadAllText(path); } catch { }
+        Shown += delegate { view.SelectionStart = view.TextLength; view.ScrollToCaret(); };
+    }
+    public void Append(string line)
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { BeginInvoke(new Action<string>(Append), line); return; }
+        view.AppendText(line + Environment.NewLine); view.SelectionStart = view.TextLength; view.ScrollToCaret();
+    }
+    public void ClearLog()
+    {
+        if (IsDisposed) return;
+        if (InvokeRequired) { BeginInvoke(new MethodInvoker(ClearLog)); return; }
+        view.Clear();
     }
 }
 
@@ -2457,7 +2832,7 @@ class RoundedButton : Control
         }
 
         Color fill = !Enabled ? Adj(BaseColor, -8) : (press && BaseColor.A > 0 ? Adj(BaseColor, -10) : (hov ? (BaseColor.A == 0 ? Color.FromArgb(20, 128, 209, 242) : Adj(BaseColor, 10)) : BaseColor));
-        Color drawFore = !Enabled ? Color.Gray : (BaseColor.A > 80 ? FanSwitch.ContrastText(fill) : ForeColor);
+        Color drawFore = !Enabled ? Color.Gray : ForeColor;
         var r = new Rectangle(0, 0, Width - 1, Height - 1);
         using (var p = RoundPath(r, Radius))
         {
